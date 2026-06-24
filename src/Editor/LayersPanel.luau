@@ -6,6 +6,7 @@ local FigBlox = script:FindFirstAncestor("FigBlox")
 local Create = require(FigBlox.UI.Create)
 local Theme = require(FigBlox.UI.Theme)
 local Widgets = require(FigBlox.UI.Widgets)
+local Icons = require(FigBlox.UI.Icons)
 local Document = require(FigBlox.Core.Document)
 local NodeTypes = require(FigBlox.Core.NodeTypes)
 
@@ -33,8 +34,8 @@ function LayersPanel.new(container: Instance, store)
 		Size = UDim2.new(1, -30, 1, 0),
 		Parent = header,
 	})
-	Widgets.iconButton({
-		glyph = "❖",
+	local modToggle = Widgets.iconButton({
+		icon = Icons.modifiers,
 		flat = true,
 		active = store.showModifiers,
 		parent = header,
@@ -42,14 +43,9 @@ function LayersPanel.new(container: Instance, store)
 		onClick = function()
 			store:setShowModifiers(not store.showModifiers)
 		end,
-	}).Position = UDim2.new(1, -(Theme.metrics.headerH - 6), 0.5, 0)
-	-- anchor the toggle to the right
-	for _, child in ipairs(header:GetChildren()) do
-		if child:IsA("TextButton") then
-			child.AnchorPoint = Vector2.new(1, 0.5)
-			child.Position = UDim2.new(1, -2, 0.5, 0)
-		end
-	end
+	})
+	modToggle.AnchorPoint = Vector2.new(1, 0.5)
+	modToggle.Position = UDim2.new(1, -2, 0.5, 0)
 
 	self.scroller = Widgets.scroller({
 		parent = container,
@@ -173,31 +169,30 @@ function LayersPanel:_buildRow(node, depth: number, order: number, isRoot: boole
 	-- expand/collapse arrow
 	if self:_hasVisibleChildren(node) then
 		local arrow = Create("TextButton", {
-			Text = store:isExpanded(node.id) and "▾" or "▸",
+			Text = "",
+			AutoButtonColor = false,
 			BackgroundTransparency = 1,
-			FontFace = Theme.font.regular,
-			TextSize = 10,
-			TextColor3 = pal.subText,
-			Position = UDim2.fromOffset(indent - 12, 0),
-			Size = UDim2.fromOffset(14, Theme.metrics.rowH),
+			Position = UDim2.fromOffset(indent - 14, 0),
+			Size = UDim2.fromOffset(16, Theme.metrics.rowH),
 			Parent = row,
 		})
+		local chev = (store:isExpanded(node.id) and Icons.chevronDown or Icons.chevronRight)(pal.subText)
+		chev.Size = UDim2.fromScale(0.55, 0.55)
+		chev.Parent = arrow
 		arrow.Activated:Connect(function()
 			store:toggleExpanded(node.id)
 		end)
 	end
 
 	-- type icon
-	Create("TextLabel", {
-		Text = def and def.icon or "▭",
+	local iconSlot = Create("Frame", {
 		BackgroundTransparency = 1,
-		FontFace = Theme.font.regular,
-		TextSize = 13,
-		TextColor3 = Document.isModifier(node) and pal.dimText or pal.subText,
 		Position = UDim2.fromOffset(indent + 6, 0),
 		Size = UDim2.fromOffset(16, Theme.metrics.rowH),
 		Parent = row,
 	})
+	local iconFn = (def and Icons.get(def.icon)) or Icons.frame
+	iconFn(Document.isModifier(node) and pal.dimText or pal.subText).Parent = iconSlot
 
 	-- name
 	local nameLabel = Create("TextLabel", {
@@ -216,31 +211,29 @@ function LayersPanel:_buildRow(node, depth: number, order: number, isRoot: boole
 	-- visibility + lock toggles (not on the root)
 	if not isRoot then
 		local eye = Create("TextButton", {
-			Text = hidden and "◌" or "◉",
+			Text = "",
+			AutoButtonColor = false,
 			BackgroundTransparency = 1,
-			FontFace = Theme.font.regular,
-			TextSize = 13,
-			TextColor3 = hidden and pal.dimText or pal.subText,
 			AnchorPoint = Vector2.new(1, 0),
 			Position = UDim2.new(1, -24, 0, 0),
 			Size = UDim2.fromOffset(20, Theme.metrics.rowH),
 			Parent = row,
 		})
+		;(hidden and Icons.eyeOff or Icons.eye)(hidden and pal.dimText or pal.subText).Parent = eye
 		eye.Activated:Connect(function()
 			store:toggleVisible(node.id)
 		end)
 
 		local lock = Create("TextButton", {
-			Text = node.locked and "🔒" or "🔓",
+			Text = "",
+			AutoButtonColor = false,
 			BackgroundTransparency = 1,
-			FontFace = Theme.font.regular,
-			TextSize = 12,
-			TextColor3 = node.locked and pal.text or pal.dimText,
 			AnchorPoint = Vector2.new(1, 0),
 			Position = UDim2.new(1, -4, 0, 0),
 			Size = UDim2.fromOffset(20, Theme.metrics.rowH),
 			Parent = row,
 		})
+		;(node.locked and Icons.lock or Icons.unlock)(node.locked and pal.text or pal.dimText).Parent = lock
 		lock.Activated:Connect(function()
 			store:setLocked(node.id, not node.locked)
 		end)

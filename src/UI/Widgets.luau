@@ -6,6 +6,7 @@ local FigBlox = script:FindFirstAncestor("FigBlox")
 local Create = require(FigBlox.UI.Create)
 local Theme = require(FigBlox.UI.Theme)
 local Drag = require(FigBlox.UI.Drag)
+local Icons = require(FigBlox.UI.Icons)
 local Util = require(FigBlox.Core.Util)
 
 local Widgets = {}
@@ -183,7 +184,7 @@ function Widgets.iconButton(opts)
 	local active = opts.active == true
 
 	local btn = Create("TextButton", {
-		Text = opts.glyph or "",
+		Text = (not opts.icon) and (opts.glyph or "") or "",
 		FontFace = Theme.font.medium,
 		TextSize = opts.textSize or 16,
 		TextColor3 = pal.text,
@@ -194,6 +195,10 @@ function Widgets.iconButton(opts)
 		LayoutOrder = opts.layoutOrder or 0,
 		Children = { Widgets.corner(5) },
 	})
+	if opts.icon then
+		local iconColor = opts.iconColor or (active and pal.selectedText or pal.text)
+		opts.icon(iconColor).Parent = btn
+	end
 
 	local function refresh(isActive)
 		active = isActive
@@ -290,25 +295,16 @@ function Widgets.checkbox(opts)
 		Children = {
 			Widgets.corner(4),
 			Widgets.stroke(pal.inputBorder, 1),
-			Create("TextLabel", {
-				Text = "✓",
-				BackgroundTransparency = 1,
-				FontFace = Theme.font.bold,
-				TextSize = 13,
-				TextColor3 = pal.accentText,
-				Size = UDim2.fromScale(1, 1),
-				TextTransparency = value and 0 or 1,
-				Name = "Check",
-			}),
 		},
 	})
+	local check = Icons.check(pal.accentText)
+	check.Name = "Check"
+	check.Visible = value
+	check.Parent = box
 	local function set(v)
 		value = v
 		box.BackgroundColor3 = value and pal.accent or pal.inputBg
-		local check = box:FindFirstChild("Check") :: TextLabel
-		if check then
-			check.TextTransparency = value and 0 or 1
-		end
+		check.Visible = value
 	end
 	box.Activated:Connect(function()
 		set(not value)
@@ -359,17 +355,15 @@ function Widgets.dropdown(opts)
 				TextTruncate = Enum.TextTruncate.AtEnd,
 				Size = UDim2.new(1, -14, 1, 0),
 			}),
-			Create("TextLabel", {
-				Text = "▾",
-				BackgroundTransparency = 1,
-				FontFace = Theme.font.regular,
-				TextSize = 12,
-				TextColor3 = pal.subText,
-				TextXAlignment = Enum.TextXAlignment.Right,
-				Size = UDim2.new(1, 0, 1, 0),
-			}),
 		},
 	})
+	do
+		local chev = Icons.chevronDown(pal.subText)
+		chev.Size = UDim2.fromOffset(12, 12)
+		chev.AnchorPoint = Vector2.new(1, 0.5)
+		chev.Position = UDim2.new(1, 0, 0.5, 0)
+		chev.Parent = btn
+	end
 
 	local function set(value)
 		current = value
@@ -536,7 +530,6 @@ function Widgets.section(title: string, opts)
 		Children = { Widgets.vlist(0) },
 	})
 
-	local arrow
 	local header = Create("TextButton", {
 		Text = "",
 		AutoButtonColor = false,
@@ -550,16 +543,18 @@ function Widgets.section(title: string, opts)
 			Widgets.hlist(6),
 		},
 	})
-	arrow = Create("TextLabel", {
-		Text = expanded and "▾" or "▸",
+	local arrowSlot = Create("Frame", {
 		BackgroundTransparency = 1,
-		FontFace = Theme.font.regular,
-		TextSize = 11,
-		TextColor3 = pal.subText,
 		Size = UDim2.fromOffset(12, Theme.metrics.sectionH),
 		LayoutOrder = 0,
 		Parent = header,
 	})
+	local function drawArrow()
+		arrowSlot:ClearAllChildren()
+		local icon = expanded and Icons.chevronDown(pal.subText) or Icons.chevronRight(pal.subText)
+		icon.Parent = arrowSlot
+	end
+	drawArrow()
 	Create("TextLabel", {
 		Text = string.upper(title),
 		BackgroundTransparency = 1,
@@ -588,7 +583,7 @@ function Widgets.section(title: string, opts)
 	local function setExpanded(v)
 		expanded = v
 		content.Visible = v
-		arrow.Text = v and "▾" or "▸"
+		drawArrow()
 	end
 	header.Activated:Connect(function()
 		setExpanded(not expanded)

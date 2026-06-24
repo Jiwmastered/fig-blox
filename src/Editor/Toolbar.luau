@@ -5,6 +5,7 @@ local FigBlox = script:FindFirstAncestor("FigBlox")
 local Create = require(FigBlox.UI.Create)
 local Theme = require(FigBlox.UI.Theme)
 local Widgets = require(FigBlox.UI.Widgets)
+local Icons = require(FigBlox.UI.Icons)
 local NodeTypes = require(FigBlox.Core.NodeTypes)
 
 local Toolbar = {}
@@ -72,7 +73,7 @@ function Toolbar.new(container: Instance, store, actions)
 	for _, kind in ipairs(NodeTypes.insertOrder) do
 		local def = NodeTypes.get(kind)
 		Widgets.iconButton({
-			glyph = def.icon,
+			icon = Icons.get(def.icon),
 			parent = left,
 			layoutOrder = ord(),
 			onClick = function()
@@ -84,14 +85,14 @@ function Toolbar.new(container: Instance, store, actions)
 	sep(left, ord())
 
 	-- Edit actions
-	local function action(glyph, fn)
-		Widgets.iconButton({ glyph = glyph, parent = left, layoutOrder = ord(), onClick = fn })
+	local function action(icon, fn)
+		Widgets.iconButton({ icon = icon, parent = left, layoutOrder = ord(), onClick = fn })
 	end
-	action("↶", function() store:undo() end)
-	action("↷", function() store:redo() end)
-	action("⧉", function() store:duplicateSelection() end)
-	action("▤", function() store:groupSelection() end)
-	action("✕", function() store:deleteSelection() end)
+	action(Icons.undo, function() store:undo() end)
+	action(Icons.redo, function() store:redo() end)
+	action(Icons.duplicate, function() store:duplicateSelection() end)
+	action(Icons.group, function() store:groupSelection() end)
+	action(Icons.trash, function() store:deleteSelection() end)
 
 	-- Right actions
 	Widgets.button({ text = "Fit", parent = right, layoutOrder = 1, size = UDim2.fromOffset(40, Theme.metrics.fieldH + 2), onClick = actions.onFit })

@@ -9,6 +9,7 @@ local FigBlox = script:FindFirstAncestor("FigBlox")
 local Create = require(FigBlox.UI.Create)
 local Theme = require(FigBlox.UI.Theme)
 local Widgets = require(FigBlox.UI.Widgets)
+local Icons = require(FigBlox.UI.Icons)
 local ColorPicker = require(FigBlox.UI.ColorPicker)
 local Util = require(FigBlox.Core.Util)
 local Document = require(FigBlox.Core.Document)
@@ -544,29 +545,29 @@ function PropertiesPanel:_buildSingleSections(node)
 	-- Arrange ----------------------------------------------------------
 	local arrange = self:_section("Arrange", nextOrder(), false)
 	local _, arrControl = Widgets.row("Order", { parent = arrange.content, labelWidth = 64 })
-	local function arrBtn(glyph, fn)
-		Widgets.iconButton({ glyph = glyph, parent = arrControl, onClick = fn, size = Theme.metrics.fieldH })
+	local function arrBtn(icon, fn)
+		Widgets.iconButton({ icon = icon, parent = arrControl, onClick = fn, size = Theme.metrics.fieldH })
 	end
-	arrBtn("⤓", function() store:sendToBack(pid) end)
-	arrBtn("▽", function() store:reorder(pid, -1) end)
-	arrBtn("△", function() store:reorder(pid, 1) end)
-	arrBtn("⤒", function() store:bringToFront(pid) end)
+	arrBtn(Icons.arrangeBack, function() store:sendToBack(pid) end)
+	arrBtn(Icons.arrangeDown, function() store:reorder(pid, -1) end)
+	arrBtn(Icons.arrangeUp, function() store:reorder(pid, 1) end)
+	arrBtn(Icons.arrangeFront, function() store:bringToFront(pid) end)
 
 	local _, alignControl = Widgets.row("Align", { parent = arrange.content, labelWidth = 64 })
-	local function alignBtn(glyph, mode)
+	local function alignBtn(icon, mode)
 		Widgets.iconButton({
-			glyph = glyph, parent = alignControl, size = Theme.metrics.fieldH,
+			icon = icon, parent = alignControl, size = Theme.metrics.fieldH,
 			onClick = function()
 				self:_align(pid, mode)
 			end,
 		})
 	end
-	alignBtn("⊢", "left")
-	alignBtn("⊣", "hcenter")
-	alignBtn("⊥", "right")
-	alignBtn("⊤", "top")
-	alignBtn("⊕", "vcenter")
-	alignBtn("⊦", "bottom")
+	alignBtn(Icons.alignLeft, "left")
+	alignBtn(Icons.alignHCenter, "hcenter")
+	alignBtn(Icons.alignRight, "right")
+	alignBtn(Icons.alignTop, "top")
+	alignBtn(Icons.alignVCenter, "vcenter")
+	alignBtn(Icons.alignBottom, "bottom")
 
 	-- Fill -------------------------------------------------------------
 	if node.props.BackgroundColor3 ~= nil or node.className == "Frame" then
