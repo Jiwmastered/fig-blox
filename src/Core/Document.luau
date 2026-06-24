@@ -1,0 +1,153 @@
+-- Document: the node tree (single source of truth) and pure tree operations.
+-- Nothing here knows about rendering or the UI; it is plain data manipulation.
+
+local Util = require(script.Parent.Util)
+local NodeTypes = require(script.Parent.NodeTypes)
+
+local Document = {}
+
+export type Node = {
+	id: string,
+	kind: string,
+	className: string,
+	name: string,
+	locked: boolean,
+	props: { [string]: any },
+	children: { Node },
+	canvasSize: Vector2?, -- only on the root node
+}
+
+-- A new, empty document: a Screen root sized to a reference resolution.
+function Document.new(): Node
+	local root = NodeTypes.create("Screen") :: any
+	root.name = "Screen"
+	root.canvasSize = Vector2.new(1280, 720)
+	return root
+end
+
+function Document.createNode(kind: string, overrides: { [string]: any }?): Node
+	return NodeTypes.create(kind, overrides) :: any
+end
+
+function Document.isModifier(node: Node): boolean
+	return NodeTypes.isModifierClass(node.className)
+end
+
+-- Whether a node may accept child nodes dropped/inserted under it.
+function Document.canHaveChildren(node: Node): boolean
+	local def = NodeTypes.get(node.kind)
+	if not def then
+		return false
+	end
+	return def.container == true and not def.isModifier
+end
+
+-- Depth-first search returning the node plus its parent and child index.
+function Document.find(root: Node, id: string): (Node?, Node?, number?)
+	if root.id == id then
+		return root, nil, nil
+	end
+	local function recurse(parent: Node): (Node?, Node?, number?)
+		for index, child in ipairs(parent.children) do
+			if child.id == id then
+				return child, parent, index
+			end
+			local found, fp, fi = recurse(child)
+			if found then
+				return found, fp, fi
+			end
+		end
+		return nil, nil, nil
+	end
+	return recurse(root)
+end
+
+-- Visit every node. fn(node, parent, depth). Return false from fn to skip the
+-- node's subtree.
+function Document.walk(root: Node, fn: (Node, Node?, number) -> any)
+	local function recurse(node: Node, parent: Node?, depth: number)
+		local descend = fn(node, parent, depth)
+		if descend == false then
+			return
+		end
+		for _, child in ipairs(node.children) do
+			recurse(child, node, depth + 1)
+		end
+	end
+	recurse(root, nil, 0)
+end
+
+-- Exact clone (ids preserved) — used for history snapshots.
+function Document.clone(node: Node): Node
+	return Util.deepCopy(node)
+end
+
+-- Clone with brand-new ids throughout — used for duplicate / paste.
+function Document.cloneFresh(node: Node): Node
+	local copy = Util.deepCopy(node)
+	local function reid(n: Node)
+		n.id = Util.newId()
+		for _, c in ipairs(n.children) do
+			reid(c)
+		end
+	end
+	reid(copy)
+	return copy
+end
+
+function Document.indexOfChild(parent: Node, child: Node): number?
+	for i, c in ipairs(parent.children) do
+		if c == child or c.id == child.id then
+			return i
+		end
+	end
+	return nil
+end
+
+function Document.insert(parent: Node, node: Node, index: number?)
+	local n = #parent.children + 1
+	local i = index and math.clamp(index, 1, n) or n
+	table.insert(parent.children, i, node)
+end
+
+-- Remove a node by id. Returns the node, its old parent and old index.
+function Document.removeById(root: Node, id: string): (Node?, Node?, number?)
+	local node, parent, index = Document.find(root, id)
+	if node and parent and index then
+		table.remove(parent.children, index)
+		return node, parent, index
+	end
+	return nil, nil, nil
+end
+
+-- Count of GuiObject (non-modifier) descendants, for labels.
+function Document.countElements(root: Node): number
+	local count = 0
+	Document.walk(root, function(node)
+		if node ~= root and not Document.isModifier(node) then
+			count += 1
+		end
+	end)
+	return count
+end
+
+-- True if `maybeAncestor` is the same as, or an ancestor of, the node `id`.
+-- Used to forbid reparenting a node into its own subtree.
+function Document.isAncestor(root: Node, maybeAncestorId: string, id: string): boolean
+	if maybeAncestorId == id then
+		return true
+	end
+	local node = Document.find(root, maybeAncestorId)
+	if not node then
+		return false
+	end
+	local found = false
+	Document.walk(node, function(n)
+		if n.id == id then
+			found = true
+		end
+	end)
+	return found
+end
+
+return Document

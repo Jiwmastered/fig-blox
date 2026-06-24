@@ -1,0 +1,665 @@
+-- Widgets: themed, reusable UI building blocks for the plugin chrome.
+-- Each builder reads Theme.palette() at construction time; panels rebuild when
+-- the Studio theme changes. Builders return (rootInstance, controller?).
+
+local FigBlox = script:FindFirstAncestor("FigBlox")
+local Create = require(FigBlox.UI.Create)
+local Theme = require(FigBlox.UI.Theme)
+local Drag = require(FigBlox.UI.Drag)
+local Util = require(FigBlox.Core.Util)
+
+local Widgets = {}
+
+-- Layout helpers ---------------------------------------------------------
+
+function Widgets.corner(radius: number)
+	return Create("UICorner", { CornerRadius = UDim.new(0, radius or 4) })
+end
+
+function Widgets.stroke(color: Color3, thickness: number?)
+	return Create("UIStroke", { Color = color, Thickness = thickness or 1 })
+end
+
+function Widgets.padding(p)
+	if type(p) == "number" then
+		return Create("UIPadding", {
+			PaddingTop = UDim.new(0, p),
+			PaddingBottom = UDim.new(0, p),
+			PaddingLeft = UDim.new(0, p),
+			PaddingRight = UDim.new(0, p),
+		})
+	end
+	return Create("UIPadding", {
+		PaddingTop = UDim.new(0, p.top or 0),
+		PaddingBottom = UDim.new(0, p.bottom or 0),
+		PaddingLeft = UDim.new(0, p.left or 0),
+		PaddingRight = UDim.new(0, p.right or 0),
+	})
+end
+
+function Widgets.vlist(padding: number?, align)
+	return Create("UIListLayout", {
+		FillDirection = Enum.FillDirection.Vertical,
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		Padding = UDim.new(0, padding or 0),
+		HorizontalAlignment = align or Enum.HorizontalAlignment.Left,
+	})
+end
+
+function Widgets.hlist(padding: number?, align)
+	return Create("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal,
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		Padding = UDim.new(0, padding or 0),
+		VerticalAlignment = align or Enum.VerticalAlignment.Center,
+	})
+end
+
+-- Overlay & popups -------------------------------------------------------
+
+local overlay: Instance? = nil
+local activePopup: Instance? = nil
+
+function Widgets.setOverlay(frame: Instance)
+	overlay = frame
+end
+
+function Widgets.closePopups()
+	if activePopup then
+		activePopup:Destroy()
+		activePopup = nil
+	end
+end
+
+-- Show a floating panel under `trigger`. builder(panel, close).
+function Widgets.popup(trigger: GuiObject, width: number, height: number, builder)
+	Widgets.closePopups()
+	if not overlay then
+		return
+	end
+	local pal = Theme.palette()
+	local backdrop = Create("TextButton", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		Text = "",
+		AutoButtonColor = false,
+		ZIndex = 500,
+		Parent = overlay,
+	})
+	activePopup = backdrop
+
+	local oAbs = (overlay :: any).AbsolutePosition
+	local oSize = (overlay :: any).AbsoluteSize
+	local tAbs = trigger.AbsolutePosition
+	local tSize = trigger.AbsoluteSize
+	local x = Util.clamp(tAbs.X - oAbs.X, 4, math.max(4, oSize.X - width - 4))
+	local y = Util.clamp(tAbs.Y - oAbs.Y + tSize.Y + 2, 4, math.max(4, oSize.Y - height - 4))
+
+	local panel = Create("Frame", {
+		Position = UDim2.fromOffset(x, y),
+		Size = UDim2.fromOffset(width, height),
+		BackgroundColor3 = pal.panelBg,
+		-- Active so clicks on the panel background are sunk here and do not fall
+		-- through to the backdrop (which would close the popup).
+		Active = true,
+		ZIndex = 501,
+		Parent = backdrop,
+		Children = { Widgets.corner(6), Widgets.stroke(pal.border, 1) },
+	})
+
+	local function close()
+		Widgets.closePopups()
+	end
+	backdrop.MouseButton1Click:Connect(close)
+	builder(panel, close)
+	return panel, close
+end
+
+-- Text -------------------------------------------------------------------
+
+function Widgets.label(text: string, opts)
+	opts = opts or {}
+	local pal = Theme.palette()
+	return Create("TextLabel", {
+		Text = text,
+		BackgroundTransparency = 1,
+		FontFace = opts.font or Theme.font.regular,
+		TextSize = opts.textSize or 13,
+		TextColor3 = opts.color or pal.text,
+		TextXAlignment = opts.align or Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Center,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Size = opts.size or UDim2.new(1, 0, 1, 0),
+		LayoutOrder = opts.layoutOrder or 0,
+		ZIndex = opts.zIndex or 1,
+	})
+end
+
+-- Buttons ----------------------------------------------------------------
+
+function Widgets.button(opts)
+	opts = opts or {}
+	local pal = Theme.palette()
+	local base = opts.primary and pal.accent or pal.button
+	local hover = opts.primary and pal.accent:Lerp(Color3.new(1, 1, 1), 0.12) or pal.buttonHover
+	local txtColor = opts.primary and pal.accentText or pal.buttonText
+
+	local btn = Create("TextButton", {
+		Text = opts.text or "",
+		FontFace = opts.font or Theme.font.medium,
+		TextSize = opts.textSize or 13,
+		TextColor3 = txtColor,
+		AutoButtonColor = false,
+		BackgroundColor3 = base,
+		Size = opts.size or UDim2.new(1, 0, 0, Theme.metrics.fieldH + 4),
+		LayoutOrder = opts.layoutOrder or 0,
+		ZIndex = opts.zIndex or 1,
+		Children = { Widgets.corner(opts.radius or 5) },
+	})
+	if opts.stroke then
+		Widgets.stroke(pal.border, 1).Parent = btn
+	end
+
+	btn.MouseEnter:Connect(function()
+		btn.BackgroundColor3 = hover
+	end)
+	btn.MouseLeave:Connect(function()
+		btn.BackgroundColor3 = base
+	end)
+	if opts.onClick then
+		btn.Activated:Connect(opts.onClick)
+	end
+	if opts.parent then
+		btn.Parent = opts.parent
+	end
+	return btn
+end
+
+-- A compact square icon button (glyph). Returns (button, setActive).
+function Widgets.iconButton(opts)
+	opts = opts or {}
+	local pal = Theme.palette()
+	local size = opts.size or Theme.metrics.headerH - 8
+	local active = opts.active == true
+
+	local btn = Create("TextButton", {
+		Text = opts.glyph or "",
+		FontFace = Theme.font.medium,
+		TextSize = opts.textSize or 16,
+		TextColor3 = pal.text,
+		AutoButtonColor = false,
+		BackgroundColor3 = active and pal.selected or pal.button,
+		BackgroundTransparency = (opts.flat and not active) and 1 or 0,
+		Size = UDim2.fromOffset(size, size),
+		LayoutOrder = opts.layoutOrder or 0,
+		Children = { Widgets.corner(5) },
+	})
+
+	local function refresh(isActive)
+		active = isActive
+		btn.BackgroundColor3 = active and pal.selected or pal.button
+		btn.BackgroundTransparency = (opts.flat and not active) and 1 or 0
+	end
+
+	btn.MouseEnter:Connect(function()
+		if not active then
+			btn.BackgroundColor3 = pal.buttonHover
+			btn.BackgroundTransparency = 0
+		end
+	end)
+	btn.MouseLeave:Connect(function()
+		refresh(active)
+	end)
+	if opts.onClick then
+		btn.Activated:Connect(opts.onClick)
+	end
+	if opts.parent then
+		btn.Parent = opts.parent
+	end
+	return btn, refresh
+end
+
+-- Text input. Returns (frame, controller{ set, get }).
+function Widgets.textInput(opts)
+	opts = opts or {}
+	local pal = Theme.palette()
+	local box = Create("TextBox", {
+		Text = opts.text or "",
+		PlaceholderText = opts.placeholder or "",
+		PlaceholderColor3 = pal.dimText,
+		FontFace = opts.font or Theme.font.regular,
+		TextSize = opts.textSize or 13,
+		TextColor3 = pal.text,
+		TextXAlignment = opts.align or Enum.TextXAlignment.Left,
+		ClearTextOnFocus = false,
+		BackgroundColor3 = pal.inputBg,
+		Size = opts.size or UDim2.new(1, 0, 0, Theme.metrics.fieldH),
+		LayoutOrder = opts.layoutOrder or 0,
+		Children = {
+			Widgets.corner(4),
+			Widgets.stroke(pal.inputBorder, 1),
+			Widgets.padding({ left = 6, right = 6 }),
+		},
+	})
+
+	local lastCommitted = box.Text
+	local function commit(enter)
+		if box.Text ~= lastCommitted then
+			lastCommitted = box.Text
+			if opts.onCommit then
+				opts.onCommit(box.Text, enter)
+			end
+		end
+	end
+	box.Focused:Connect(function()
+		if opts.onFocus then
+			opts.onFocus()
+		end
+	end)
+	box.FocusLost:Connect(function(enterPressed)
+		commit(enterPressed)
+	end)
+
+	local controller = {
+		set = function(text: string)
+			lastCommitted = text
+			box.Text = text
+		end,
+		get = function()
+			return box.Text
+		end,
+		box = box,
+	}
+	if opts.parent then
+		box.Parent = opts.parent
+	end
+	return box, controller
+end
+
+-- Checkbox / toggle. Returns (frame, setValue).
+function Widgets.checkbox(opts)
+	opts = opts or {}
+	local pal = Theme.palette()
+	local value = opts.value == true
+	local box = Create("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		BackgroundColor3 = value and pal.accent or pal.inputBg,
+		Size = UDim2.fromOffset(16, 16),
+		LayoutOrder = opts.layoutOrder or 0,
+		Children = {
+			Widgets.corner(4),
+			Widgets.stroke(pal.inputBorder, 1),
+			Create("TextLabel", {
+				Text = "✓",
+				BackgroundTransparency = 1,
+				FontFace = Theme.font.bold,
+				TextSize = 13,
+				TextColor3 = pal.accentText,
+				Size = UDim2.fromScale(1, 1),
+				TextTransparency = value and 0 or 1,
+				Name = "Check",
+			}),
+		},
+	})
+	local function set(v)
+		value = v
+		box.BackgroundColor3 = value and pal.accent or pal.inputBg
+		local check = box:FindFirstChild("Check") :: TextLabel
+		if check then
+			check.TextTransparency = value and 0 or 1
+		end
+	end
+	box.Activated:Connect(function()
+		set(not value)
+		if opts.onChange then
+			opts.onChange(value)
+		end
+	end)
+	if opts.parent then
+		box.Parent = opts.parent
+	end
+	return box, set
+end
+
+-- Dropdown. options = { {text=, value=}, ... }. Returns (button, setValue).
+function Widgets.dropdown(opts)
+	opts = opts or {}
+	local pal = Theme.palette()
+	local options = opts.options or {}
+	local current = opts.value
+
+	local function labelFor(value)
+		for _, o in ipairs(options) do
+			if o.value == value then
+				return o.text
+			end
+		end
+		return tostring(value)
+	end
+
+	local btn = Create("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		BackgroundColor3 = pal.inputBg,
+		Size = opts.size or UDim2.new(1, 0, 0, Theme.metrics.fieldH),
+		LayoutOrder = opts.layoutOrder or 0,
+		Children = {
+			Widgets.corner(4),
+			Widgets.stroke(pal.inputBorder, 1),
+			Widgets.padding({ left = 6, right = 4 }),
+			Create("TextLabel", {
+				Name = "Value",
+				Text = labelFor(current),
+				BackgroundTransparency = 1,
+				FontFace = Theme.font.regular,
+				TextSize = 13,
+				TextColor3 = pal.text,
+				TextXAlignment = Enum.TextXAlignment.Left,
+				TextTruncate = Enum.TextTruncate.AtEnd,
+				Size = UDim2.new(1, -14, 1, 0),
+			}),
+			Create("TextLabel", {
+				Text = "▾",
+				BackgroundTransparency = 1,
+				FontFace = Theme.font.regular,
+				TextSize = 12,
+				TextColor3 = pal.subText,
+				TextXAlignment = Enum.TextXAlignment.Right,
+				Size = UDim2.new(1, 0, 1, 0),
+			}),
+		},
+	})
+
+	local function set(value)
+		current = value
+		local lbl = btn:FindFirstChild("Value") :: TextLabel
+		if lbl then
+			lbl.Text = labelFor(value)
+		end
+	end
+
+	btn.Activated:Connect(function()
+		local rowH = Theme.metrics.fieldH + 2
+		local height = math.min(#options * rowH + 8, 220)
+		Widgets.popup(btn, math.max(btn.AbsoluteSize.X, 120), height, function(panel)
+			local scroller = Create("ScrollingFrame", {
+				Size = UDim2.fromScale(1, 1),
+				BackgroundTransparency = 1,
+				BorderSizePixel = 0,
+				ScrollBarThickness = 4,
+				CanvasSize = UDim2.fromScale(0, 0),
+				AutomaticCanvasSize = Enum.AutomaticSize.Y,
+				ZIndex = 502,
+				Parent = panel,
+				Children = { Widgets.vlist(2), Widgets.padding(4) },
+			})
+			for i, o in ipairs(options) do
+				local item = Create("TextButton", {
+					Text = o.text,
+					FontFace = Theme.font.regular,
+					TextSize = 13,
+					TextColor3 = pal.text,
+					TextXAlignment = Enum.TextXAlignment.Left,
+					AutoButtonColor = false,
+					BackgroundColor3 = pal.itemHover,
+					BackgroundTransparency = (o.value == current) and 0 or 1,
+					Size = UDim2.new(1, 0, 0, rowH),
+					LayoutOrder = i,
+					ZIndex = 503,
+					Children = { Widgets.corner(4), Widgets.padding({ left = 6 }) },
+				})
+				item.MouseEnter:Connect(function()
+					item.BackgroundTransparency = 0
+				end)
+				item.MouseLeave:Connect(function()
+					item.BackgroundTransparency = (o.value == current) and 0 or 1
+				end)
+				item.Activated:Connect(function()
+					set(o.value)
+					Widgets.closePopups()
+					if opts.onChange then
+						opts.onChange(o.value)
+					end
+				end)
+			end
+		end)
+	end)
+
+	if opts.parent then
+		btn.Parent = opts.parent
+	end
+	return btn, set
+end
+
+-- Horizontal slider. Returns (frame, setValue).
+function Widgets.slider(opts)
+	opts = opts or {}
+	local pal = Theme.palette()
+	local min = opts.min or 0
+	local max = opts.max or 1
+	local value = Util.clamp(opts.value or min, min, max)
+
+	local track = Create("Frame", {
+		BackgroundColor3 = pal.inputBg,
+		Size = opts.size or UDim2.new(1, 0, 0, Theme.metrics.fieldH),
+		LayoutOrder = opts.layoutOrder or 0,
+		Children = { Widgets.corner(4), Widgets.stroke(pal.inputBorder, 1) },
+	})
+	local fill = Create("Frame", {
+		BackgroundColor3 = pal.accent,
+		BorderSizePixel = 0,
+		Size = UDim2.fromScale((value - min) / (max - min), 1),
+		Parent = track,
+		Children = { Widgets.corner(4) },
+	})
+
+	local function setVisual(v)
+		value = Util.clamp(v, min, max)
+		fill.Size = UDim2.fromScale((value - min) / (max - min), 1)
+	end
+
+	local function setFromX(px)
+		local rel = (px - track.AbsolutePosition.X) / math.max(1, track.AbsoluteSize.X)
+		local v = min + Util.clamp(rel, 0, 1) * (max - min)
+		if opts.step then
+			v = math.floor(v / opts.step + 0.5) * opts.step
+		end
+		setVisual(v)
+		if opts.onChange then
+			opts.onChange(value)
+		end
+	end
+
+	track.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			if opts.onBegin then
+				opts.onBegin()
+			end
+			setFromX(input.Position.X)
+			Drag.begin(function(pos)
+				setFromX(pos.X)
+			end, function()
+				if opts.onEnd then
+					opts.onEnd()
+				end
+			end)
+		end
+	end)
+
+	local function set(v)
+		setVisual(v)
+	end
+	if opts.parent then
+		track.Parent = opts.parent
+	end
+	return track, set
+end
+
+-- A color swatch button. Returns (button, setColor).
+function Widgets.swatch(opts)
+	opts = opts or {}
+	local pal = Theme.palette()
+	local color = opts.color or Color3.new(1, 1, 1)
+	local btn = Create("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		BackgroundColor3 = color,
+		Size = opts.size or UDim2.new(1, 0, 0, Theme.metrics.fieldH),
+		LayoutOrder = opts.layoutOrder or 0,
+		Children = { Widgets.corner(4), Widgets.stroke(pal.inputBorder, 1) },
+	})
+	local function set(c)
+		color = c
+		btn.BackgroundColor3 = c
+	end
+	if opts.onClick then
+		btn.Activated:Connect(opts.onClick)
+	end
+	if opts.parent then
+		btn.Parent = opts.parent
+	end
+	return btn, set
+end
+
+-- Collapsible section. Returns { root, content, setExpanded }.
+function Widgets.section(title: string, opts)
+	opts = opts or {}
+	local pal = Theme.palette()
+	local expanded = opts.expanded ~= false
+
+	local root = Create("Frame", {
+		BackgroundTransparency = 1,
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Size = UDim2.new(1, 0, 0, 0),
+		LayoutOrder = opts.layoutOrder or 0,
+		Children = { Widgets.vlist(0) },
+	})
+
+	local arrow
+	local header = Create("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		BackgroundColor3 = pal.headerBg,
+		BackgroundTransparency = 0.4,
+		Size = UDim2.new(1, 0, 0, Theme.metrics.sectionH),
+		LayoutOrder = 0,
+		Parent = root,
+		Children = {
+			Widgets.padding({ left = 8, right = 8 }),
+			Widgets.hlist(6),
+		},
+	})
+	arrow = Create("TextLabel", {
+		Text = expanded and "▾" or "▸",
+		BackgroundTransparency = 1,
+		FontFace = Theme.font.regular,
+		TextSize = 11,
+		TextColor3 = pal.subText,
+		Size = UDim2.fromOffset(12, Theme.metrics.sectionH),
+		LayoutOrder = 0,
+		Parent = header,
+	})
+	Create("TextLabel", {
+		Text = string.upper(title),
+		BackgroundTransparency = 1,
+		FontFace = Theme.font.bold,
+		TextSize = 11,
+		TextColor3 = pal.subText,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Size = UDim2.new(1, -16, 1, 0),
+		LayoutOrder = 1,
+		Parent = header,
+	})
+
+	local content = Create("Frame", {
+		BackgroundTransparency = 1,
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Size = UDim2.new(1, 0, 0, 0),
+		Visible = expanded,
+		LayoutOrder = 1,
+		Parent = root,
+		Children = {
+			Widgets.vlist(Theme.metrics.smallPad),
+			Widgets.padding({ top = 6, bottom = 8, left = 8, right = 8 }),
+		},
+	})
+
+	local function setExpanded(v)
+		expanded = v
+		content.Visible = v
+		arrow.Text = v and "▾" or "▸"
+	end
+	header.Activated:Connect(function()
+		setExpanded(not expanded)
+	end)
+
+	if opts.parent then
+		root.Parent = opts.parent
+	end
+	return { root = root, content = content, header = header, setExpanded = setExpanded }
+end
+
+-- A labelled property row: fixed-width label on the left, control area on the right.
+function Widgets.row(labelText: string, opts)
+	opts = opts or {}
+	local pal = Theme.palette()
+	local row = Create("Frame", {
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, opts.height or Theme.metrics.fieldH),
+		LayoutOrder = opts.layoutOrder or 0,
+		Parent = opts.parent,
+	})
+	local labelW = opts.labelWidth or 64
+	if labelText and labelText ~= "" then
+		Create("TextLabel", {
+			Text = labelText,
+			BackgroundTransparency = 1,
+			FontFace = Theme.font.regular,
+			TextSize = 12,
+			TextColor3 = pal.subText,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			Size = UDim2.new(0, labelW, 1, 0),
+			Parent = row,
+		})
+	else
+		labelW = 0
+	end
+	local control = Create("Frame", {
+		Name = "Control",
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(labelW, 0),
+		Size = UDim2.new(1, -labelW, 1, 0),
+		Parent = row,
+		Children = { Widgets.hlist(opts.gap or 4) },
+	})
+	return row, control
+end
+
+function Widgets.separator(layoutOrder)
+	local pal = Theme.palette()
+	return Create("Frame", {
+		BackgroundColor3 = pal.divider,
+		BorderSizePixel = 0,
+		Size = UDim2.new(1, 0, 0, 1),
+		LayoutOrder = layoutOrder or 0,
+	})
+end
+
+function Widgets.scroller(opts)
+	opts = opts or {}
+	local pal = Theme.palette()
+	return Create("ScrollingFrame", {
+		BackgroundTransparency = opts.bgTransparency or 1,
+		BackgroundColor3 = opts.bg or pal.panelBg,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 6,
+		ScrollBarImageColor3 = pal.scrollbar,
+		CanvasSize = UDim2.fromScale(0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		Size = opts.size or UDim2.fromScale(1, 1),
+		Parent = opts.parent,
+	})
+end
+
+return Widgets

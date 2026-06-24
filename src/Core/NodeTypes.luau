@@ -1,0 +1,370 @@
+-- NodeTypes: the registry of node "kinds".
+--
+-- A kind maps a friendly editor concept to a Roblox ClassName, a set of default
+-- properties (real datatypes), an icon glyph for the Layers panel, and flags.
+-- Designed content defaults to Scale-based UDim2 so layouts are responsive.
+
+local NodeTypes = {}
+
+-- Modifier kinds are non-GuiObject children (UICorner, UIStroke, ...). They are
+-- modelled as ordinary nodes so the tree round-trips losslessly, but the editor
+-- treats them specially (hidden in Layers by default, surfaced as inspector rows).
+local MODIFIER_CLASSES = {
+	UICorner = true,
+	UIStroke = true,
+	UIGradient = true,
+	UIListLayout = true,
+	UIGridLayout = true,
+	UIPadding = true,
+	UIAspectRatioConstraint = true,
+	UISizeConstraint = true,
+	UITextSizeConstraint = true,
+}
+
+local function commonGuiDefaults(): { [string]: any }
+	return {
+		Size = UDim2.fromScale(0.25, 0.15),
+		Position = UDim2.fromScale(0.1, 0.1),
+		AnchorPoint = Vector2.new(0, 0),
+		Rotation = 0,
+		BackgroundColor3 = Color3.fromRGB(225, 228, 232),
+		BackgroundTransparency = 0,
+		BorderSizePixel = 0,
+		Visible = true,
+		ClipsDescendants = false,
+	}
+end
+
+local function textDefaults(): { [string]: any }
+	local t = commonGuiDefaults()
+	t.BackgroundTransparency = 1
+	t.Text = "Text"
+	t.TextColor3 = Color3.fromRGB(30, 33, 38)
+	t.TextSize = 18
+	t.FontFace = Font.fromEnum(Enum.Font.GothamMedium)
+	t.TextWrapped = true
+	t.TextXAlignment = Enum.TextXAlignment.Left
+	t.TextYAlignment = Enum.TextYAlignment.Top
+	t.RichText = false
+	t.TextScaled = false
+	return t
+end
+
+-- kind definition fields:
+--   className   Roblox class to instantiate
+--   display     default Instance.Name and Layers label
+--   icon        single-glyph icon shown in Layers / Insert
+--   container   may accept child nodes
+--   isRoot      only valid as the document root
+--   isModifier  non-GuiObject attachment
+--   insert      show in the Insert toolbar
+--   defaults()  fresh default property map
+--   onCreate(n) optional post-create hook
+local kinds: { [string]: any } = {}
+
+kinds.Screen = {
+	className = "Frame",
+	display = "Screen",
+	icon = "▢",
+	container = true,
+	isRoot = true,
+	insert = false,
+	defaults = function()
+		return {
+			BackgroundColor3 = Color3.fromRGB(245, 246, 248),
+			BackgroundTransparency = 0,
+			BorderSizePixel = 0,
+			Visible = true,
+			ClipsDescendants = true,
+		}
+	end,
+}
+
+kinds.Frame = {
+	className = "Frame",
+	display = "Frame",
+	icon = "▭",
+	container = true,
+	insert = true,
+	defaults = commonGuiDefaults,
+}
+
+kinds.Ellipse = {
+	className = "Frame",
+	display = "Ellipse",
+	icon = "◯",
+	container = true,
+	insert = true,
+	defaults = function()
+		local t = commonGuiDefaults()
+		t.Size = UDim2.fromScale(0.12, 0.12)
+		return t
+	end,
+	onCreate = function(node)
+		table.insert(node.children, NodeTypes.create("UICorner", { CornerRadius = UDim.new(1, 0) }))
+	end,
+}
+
+kinds.Text = {
+	className = "TextLabel",
+	display = "Text",
+	icon = "T",
+	container = false,
+	insert = true,
+	defaults = textDefaults,
+}
+
+kinds.Button = {
+	className = "TextButton",
+	display = "Button",
+	icon = "⬚",
+	container = true,
+	insert = true,
+	defaults = function()
+		local t = textDefaults()
+		t.BackgroundTransparency = 0
+		t.BackgroundColor3 = Color3.fromRGB(64, 122, 255)
+		t.TextColor3 = Color3.fromRGB(255, 255, 255)
+		t.Text = "Button"
+		t.TextXAlignment = Enum.TextXAlignment.Center
+		t.TextYAlignment = Enum.TextYAlignment.Center
+		t.AutoButtonColor = false
+		t.Size = UDim2.fromScale(0.18, 0.08)
+		return t
+	end,
+	onCreate = function(node)
+		table.insert(node.children, NodeTypes.create("UICorner", { CornerRadius = UDim.new(0, 8) }))
+	end,
+}
+
+kinds.Input = {
+	className = "TextBox",
+	display = "Input",
+	icon = "⌶",
+	container = true,
+	insert = true,
+	defaults = function()
+		local t = textDefaults()
+		t.BackgroundTransparency = 0
+		t.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+		t.Text = ""
+		t.PlaceholderText = "Type here..."
+		t.PlaceholderColor3 = Color3.fromRGB(150, 155, 160)
+		t.ClearTextOnFocus = false
+		t.TextXAlignment = Enum.TextXAlignment.Left
+		t.TextYAlignment = Enum.TextYAlignment.Center
+		t.Size = UDim2.fromScale(0.22, 0.08)
+		return t
+	end,
+}
+
+kinds.Image = {
+	className = "ImageLabel",
+	display = "Image",
+	icon = "🖼",
+	container = true,
+	insert = true,
+	defaults = function()
+		local t = commonGuiDefaults()
+		t.BackgroundTransparency = 1
+		t.Image = ""
+		t.ImageColor3 = Color3.fromRGB(255, 255, 255)
+		t.ImageTransparency = 0
+		t.ScaleType = Enum.ScaleType.Stretch
+		return t
+	end,
+}
+
+kinds.ImageButton = {
+	className = "ImageButton",
+	display = "ImageButton",
+	icon = "🖼",
+	container = true,
+	insert = false,
+	defaults = function()
+		local t = kinds.Image.defaults()
+		t.AutoButtonColor = false
+		return t
+	end,
+}
+
+kinds.Scroll = {
+	className = "ScrollingFrame",
+	display = "Scroll",
+	icon = "▤",
+	container = true,
+	insert = true,
+	defaults = function()
+		local t = commonGuiDefaults()
+		t.Size = UDim2.fromScale(0.3, 0.3)
+		t.CanvasSize = UDim2.fromScale(0, 0)
+		t.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		t.ScrollBarThickness = 6
+		t.ScrollBarImageColor3 = Color3.fromRGB(120, 125, 130)
+		return t
+	end,
+}
+
+-- Modifiers ---------------------------------------------------------------
+
+kinds.UICorner = {
+	className = "UICorner",
+	display = "Corner",
+	icon = "⌜",
+	isModifier = true,
+	defaults = function()
+		return { CornerRadius = UDim.new(0, 8) }
+	end,
+}
+
+kinds.UIStroke = {
+	className = "UIStroke",
+	display = "Stroke",
+	icon = "▱",
+	isModifier = true,
+	defaults = function()
+		return {
+			Color = Color3.fromRGB(30, 33, 38),
+			Thickness = 1,
+			Transparency = 0,
+			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+			LineJoinMode = Enum.LineJoinMode.Round,
+		}
+	end,
+}
+
+kinds.UIGradient = {
+	className = "UIGradient",
+	display = "Gradient",
+	icon = "◧",
+	isModifier = true,
+	defaults = function()
+		return {
+			Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(150, 160, 255)),
+			Rotation = 90,
+			Offset = Vector2.new(0, 0),
+		}
+	end,
+}
+
+kinds.UIListLayout = {
+	className = "UIListLayout",
+	display = "List Layout",
+	icon = "≣",
+	isModifier = true,
+	defaults = function()
+		return {
+			FillDirection = Enum.FillDirection.Vertical,
+			HorizontalAlignment = Enum.HorizontalAlignment.Left,
+			VerticalAlignment = Enum.VerticalAlignment.Top,
+			Padding = UDim.new(0, 8),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+		}
+	end,
+}
+
+kinds.UIGridLayout = {
+	className = "UIGridLayout",
+	display = "Grid Layout",
+	icon = "▦",
+	isModifier = true,
+	defaults = function()
+		return {
+			CellSize = UDim2.fromScale(0.3, 0.2),
+			CellPadding = UDim2.fromScale(0.02, 0.02),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+		}
+	end,
+}
+
+kinds.UIPadding = {
+	className = "UIPadding",
+	display = "Padding",
+	icon = "▣",
+	isModifier = true,
+	defaults = function()
+		return {
+			PaddingTop = UDim.new(0, 8),
+			PaddingBottom = UDim.new(0, 8),
+			PaddingLeft = UDim.new(0, 8),
+			PaddingRight = UDim.new(0, 8),
+		}
+	end,
+}
+
+kinds.UIAspectRatioConstraint = {
+	className = "UIAspectRatioConstraint",
+	display = "Aspect Ratio",
+	icon = "▭",
+	isModifier = true,
+	defaults = function()
+		return {
+			AspectRatio = 1,
+			AspectType = Enum.AspectType.FitWithinMaxSize,
+			DominantAxis = Enum.DominantAxis.Width,
+		}
+	end,
+}
+
+-- The order shapes appear in the Insert toolbar.
+NodeTypes.insertOrder = { "Frame", "Text", "Button", "Image", "Ellipse", "Input", "Scroll" }
+
+-- Reverse lookup: Roblox ClassName -> editor kind, used when importing.
+local classToKind: { [string]: string } = {}
+for kind, def in pairs(kinds) do
+	-- Prefer non-root, GuiObject mappings; Frame should map to "Frame", not "Screen"/"Ellipse".
+	if def.className == "Frame" then
+		classToKind.Frame = "Frame"
+	elseif classToKind[def.className] == nil then
+		classToKind[def.className] = kind
+	end
+end
+classToKind.TextLabel = "Text"
+classToKind.TextButton = "Button"
+classToKind.TextBox = "Input"
+classToKind.ImageLabel = "Image"
+classToKind.ImageButton = "ImageButton"
+classToKind.ScrollingFrame = "Scroll"
+
+function NodeTypes.get(kind: string)
+	return kinds[kind]
+end
+
+function NodeTypes.isModifierClass(className: string): boolean
+	return MODIFIER_CLASSES[className] == true
+end
+
+function NodeTypes.kindForClass(className: string): string?
+	return classToKind[className]
+end
+
+-- Create a fresh node of `kind`. `overrides` shallow-merge onto default props.
+function NodeTypes.create(kind: string, overrides: { [string]: any }?)
+	local def = kinds[kind]
+	assert(def, "[FigBlox] unknown node kind: " .. tostring(kind))
+
+	local Util = require(script.Parent.Util)
+	local props = def.defaults()
+	if overrides then
+		for k, v in pairs(overrides) do
+			props[k] = v
+		end
+	end
+
+	local node = {
+		id = Util.newId(),
+		kind = kind,
+		className = def.className,
+		name = def.display or kind,
+		locked = false,
+		props = props,
+		children = {},
+	}
+
+	if def.onCreate then
+		def.onCreate(node)
+	end
+	return node
+end
+
+return NodeTypes
