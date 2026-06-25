@@ -229,38 +229,91 @@ function App:_build()
 	self.canvas = Canvas.new(center, self.store)
 	self.properties = PropertiesPanel.new(rightPanel, self.store)
 
-	self:_bindShortcuts(root)
+	self:_bindShortcuts(self.parent)
 end
 
-function App:_bindShortcuts(root: Frame)
+function App:_bindShortcuts(widget)
 	local store = self.store
+	local K = Enum.KeyCode
 	local function ctrl()
-		return UserInputService:IsKeyDown(Enum.KeyCode.LeftControl)
-			or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)
+		return UserInputService:IsKeyDown(K.LeftControl) or UserInputService:IsKeyDown(K.RightControl)
 	end
 	local function shift()
-		return UserInputService:IsKeyDown(Enum.KeyCode.LeftShift)
-			or UserInputService:IsKeyDown(Enum.KeyCode.RightShift)
+		return UserInputService:IsKeyDown(K.LeftShift) or UserInputService:IsKeyDown(K.RightShift)
 	end
-	root.InputBegan:Connect(function(input, gameProcessed)
+	local function primaryId()
+		local p = store:primary()
+		return p and p.id
+	end
+
+	-- Insert shortcuts: key -> node kind.
+	local insertKeys = {
+		[K.R] = "Frame",
+		[K.F] = "Frame",
+		[K.O] = "Ellipse",
+		[K.T] = "Text",
+		[K.B] = "Button",
+		[K.I] = "Image",
+	}
+
+	widget.InputBegan:Connect(function(input, gameProcessed)
 		if input.UserInputType ~= Enum.UserInputType.Keyboard then
 			return
 		end
+		if gameProcessed then
+			return -- a TextBox (rename / property field) is capturing keys
+		end
 		local key = input.KeyCode
-		if key == Enum.KeyCode.Delete or key == Enum.KeyCode.Backspace then
-			store:deleteSelection()
-		elseif ctrl() and key == Enum.KeyCode.Z then
-			if shift() then
+
+		if ctrl() then
+			if key == K.Z then
+				if shift() then store:redo() else store:undo() end
+			elseif key == K.Y then
 				store:redo()
-			else
-				store:undo()
+			elseif key == K.D then
+				store:duplicateSelection()
+			elseif key == K.G then
+				store:groupSelection()
+			elseif key == K.A then
+				store:selectAll()
+			elseif key == K.RightBracket then
+				local id = primaryId()
+				if id then
+					if shift() then store:bringToFront(id) else store:reorder(id, 1) end
+				end
+			elseif key == K.LeftBracket then
+				local id = primaryId()
+				if id then
+					if shift() then store:sendToBack(id) else store:reorder(id, -1) end
+				end
+			elseif key == K.Equals or key == K.KeypadPlus then
+				if self.canvas then self.canvas:zoomBy(1.2) end
+			elseif key == K.Minus or key == K.KeypadMinus then
+				if self.canvas then self.canvas:zoomBy(1 / 1.2) end
+			elseif key == K.Zero then
+				if self.canvas then self.canvas:setZoom(1) end
 			end
-		elseif ctrl() and key == Enum.KeyCode.Y then
-			store:redo()
-		elseif ctrl() and key == Enum.KeyCode.D then
-			store:duplicateSelection()
-		elseif ctrl() and key == Enum.KeyCode.G then
-			store:groupSelection()
+			return
+		end
+
+		if key == K.Delete or key == K.Backspace then
+			store:deleteSelection()
+		elseif key == K.Escape then
+			store:clearSelection()
+		elseif key == K.Up then
+			store:nudgeSelection(0, shift() and -10 or -1)
+		elseif key == K.Down then
+			store:nudgeSelection(0, shift() and 10 or 1)
+		elseif key == K.Left then
+			store:nudgeSelection(shift() and -10 or -1, 0)
+		elseif key == K.Right then
+			store:nudgeSelection(shift() and 10 or 1, 0)
+		elseif shift() and key == K.One then
+			if self.canvas then self.canvas:fitView() end
+		elseif shift() and key == K.Zero then
+			if self.canvas then self.canvas:setZoom(1) end
+		elseif insertKeys[key] then
+			store:insertNode(insertKeys[key])
 		end
 	end)
 end

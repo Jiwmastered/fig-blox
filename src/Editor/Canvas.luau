@@ -184,8 +184,14 @@ function Canvas:fitView()
 end
 
 function Canvas:setZoom(zoom: number)
+	self:zoomBy(zoom / self.store.view.zoom)
+end
+
+-- Zoom by a multiplicative factor around the viewport center.
+function Canvas:zoomBy(factor: number)
 	local vp = self.viewport.AbsoluteSize
-	self:zoomAt(zoom / self.store.view.zoom, self.viewport.AbsolutePosition.X + vp.X / 2, self.viewport.AbsolutePosition.Y + vp.Y / 2)
+	local a = self.viewport.AbsolutePosition
+	self:zoomAt(factor, a.X + vp.X / 2, a.Y + vp.Y / 2)
 end
 
 function Canvas:zoomAt(factor: number, focusX: number, focusY: number)

@@ -75,5 +75,24 @@ argon build FigBlox.project.json --output FigBlox.rbxm
 4. Click **Export** to drop a real `ScreenGui` into `StarterGui`.
 5. Or select an existing `ScreenGui` in the Explorer and click **Import** to edit it.
 
-Shortcuts (while the widget is focused): `Delete` remove · `Ctrl+Z`/`Ctrl+Y`
-undo/redo · `Ctrl+D` duplicate · `Ctrl+G` group.
+## Selection (like Figma)
+
+- **Click** selects the outermost group/element; **double-click** drills one level
+  deeper; **Ctrl-click** selects the deepest element directly.
+- **Shift-click** adds/removes from the selection; **drag on empty space** is a
+  marquee select. Hovering shows a highlight of what a click would select.
+- **Drag** a selected element to move it (press-hold-release). While moving or
+  resizing, edges/centers **snap** to siblings and the artboard with red guides —
+  hold **Alt** to bypass snapping, **Shift** to constrain to one axis.
+
+## Shortcuts (while the widget is focused)
+
+| | |
+|---|---|
+| Insert | `R`/`F` Frame · `O` Ellipse · `T` Text · `B` Button · `I` Image |
+| Edit | `Delete`/`Backspace` remove · `Ctrl+D` duplicate · `Ctrl+G` group · `Esc` deselect |
+| History | `Ctrl+Z` undo · `Ctrl+Shift+Z` / `Ctrl+Y` redo |
+| Select | `Ctrl+A` select all |
+| Order | `Ctrl+]` / `Ctrl+[` forward/back · `Ctrl+Shift+]` / `Ctrl+Shift+[` front/back |
+| Move | Arrow keys nudge 1px · `Shift`+Arrow nudge 10px |
+| Zoom | `Ctrl+=` / `Ctrl+-` in/out · `Shift+0` 100% · `Shift+1` fit |
