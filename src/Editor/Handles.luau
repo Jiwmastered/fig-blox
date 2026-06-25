@@ -12,6 +12,13 @@ local Widgets = require(FigBlox.UI.Widgets)
 local Drag = require(FigBlox.UI.Drag)
 local Util = require(FigBlox.Core.Util)
 local Document = require(FigBlox.Core.Document)
+local Snap = require(FigBlox.Editor.Snap)
+
+local UserInputService = game:GetService("UserInputService")
+
+local function altHeld()
+	return UserInputService:IsKeyDown(Enum.KeyCode.LeftAlt) or UserInputService:IsKeyDown(Enum.KeyCode.RightAlt)
+end
 
 local Handles = {}
 Handles.__index = Handles
@@ -125,7 +132,7 @@ function Handles:_buildResizeHandles(node, inst: Instance, vpAbs: Vector2, pal)
 			local startH = inst.AbsoluteSize.Y
 			local recorded = false
 
-			Drag.begin(function(pos)
+			Drag.begin(input, function(pos)
 				local dx = pos.X - startMouse.X
 				local dy = pos.Y - startMouse.Y
 				if dx == 0 and dy == 0 then
@@ -150,6 +157,31 @@ function Handles:_buildResizeHandles(node, inst: Instance, vpAbs: Vector2, pal)
 				if spec.b then
 					nh = startH + dy
 				end
+
+				-- Snap the moving edges to siblings / parent (Alt bypasses).
+				local guides = {}
+				if self.canvas and not altHeld() then
+					local refs = self.canvas:_collectRefs(node)
+					if spec.l then
+						local s, g = Snap.edge(nx, refs, "x", ny, ny + nh)
+						nw, nx = nw + (nx - s), s
+						if g then table.insert(guides, g) end
+					elseif spec.r then
+						local s, g = Snap.edge(nx + nw, refs, "x", ny, ny + nh)
+						nw = s - nx
+						if g then table.insert(guides, g) end
+					end
+					if spec.t then
+						local s, g = Snap.edge(ny, refs, "y", nx, nx + nw)
+						nh, ny = nh + (ny - s), s
+						if g then table.insert(guides, g) end
+					elseif spec.b then
+						local s, g = Snap.edge(ny + nh, refs, "y", nx, nx + nw)
+						nh = s - ny
+						if g then table.insert(guides, g) end
+					end
+				end
+
 				if nw < 2 then
 					nw = 2
 				end
@@ -157,7 +189,14 @@ function Handles:_buildResizeHandles(node, inst: Instance, vpAbs: Vector2, pal)
 					nh = 2
 				end
 				self:_applyRect(node, parentInst, nx, ny, nw, nh)
+				if self.canvas then
+					self.canvas:drawGuides(guides)
+				end
 				self:update()
+			end, function()
+				if self.canvas then
+					self.canvas:drawGuides({})
+				end
 			end)
 		end)
 	end

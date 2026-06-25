@@ -95,6 +95,27 @@ function Document.cloneFresh(node: Node): Node
 	return copy
 end
 
+-- Ordered chain of nodes from the root down to `id` (inclusive), or nil.
+function Document.pathTo(root: Node, id: string): { Node }?
+	local result: { Node }? = nil
+	local function rec(node: Node, trail: { Node })
+		local t = table.clone(trail)
+		table.insert(t, node)
+		if node.id == id then
+			result = t
+			return true
+		end
+		for _, child in ipairs(node.children) do
+			if rec(child, t) then
+				return true
+			end
+		end
+		return false
+	end
+	rec(root, {})
+	return result
+end
+
 function Document.indexOfChild(parent: Node, child: Node): number?
 	for i, c in ipairs(parent.children) do
 		if c == child or c.id == child.id then

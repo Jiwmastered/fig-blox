@@ -148,7 +148,7 @@ function ColorPicker.open(trigger: GuiObject, color: Color3, opts)
 					opts.onBegin()
 				end
 				svFromPos(Vector2.new(input.Position.X, input.Position.Y))
-				Drag.begin(svFromPos)
+				Drag.begin(input, svFromPos)
 			end
 		end)
 
@@ -187,7 +187,7 @@ function ColorPicker.open(trigger: GuiObject, color: Color3, opts)
 					opts.onBegin()
 				end
 				hueFromPos(Vector2.new(input.Position.X, input.Position.Y))
-				Drag.begin(hueFromPos)
+				Drag.begin(input, hueFromPos)
 			end
 		end)
 

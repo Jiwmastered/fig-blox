@@ -471,7 +471,7 @@ function Widgets.slider(opts)
 				opts.onBegin()
 			end
 			setFromX(input.Position.X)
-			Drag.begin(function(pos)
+			Drag.begin(input, function(pos)
 				setFromX(pos.X)
 			end, function()
 				if opts.onEnd then

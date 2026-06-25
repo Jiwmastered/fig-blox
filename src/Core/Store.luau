@@ -278,6 +278,33 @@ function Store:groupSelection()
 	self:_emit("selection")
 end
 
+-- Nudge every selected node by a pixel offset (arrow-key moves).
+function Store:nudgeSelection(dx: number, dy: number)
+	if #self.selection == 0 then
+		return
+	end
+	self:record()
+	for _, id in ipairs(self.selection) do
+		local node = Document.find(self.document, id)
+		if node then
+			local p = node.props.Position or UDim2.new()
+			node.props.Position = UDim2.new(p.X.Scale, p.X.Offset + dx, p.Y.Scale, p.Y.Offset + dy)
+		end
+	end
+	self:_emit("document")
+end
+
+-- Select every top-level element (direct children of the root).
+function Store:selectAll()
+	local ids = {}
+	for _, child in ipairs(self.document.children) do
+		if not Document.isModifier(child) then
+			table.insert(ids, child.id)
+		end
+	end
+	self:setSelection(ids)
+end
+
 function Store:rename(id: string, name: string)
 	local node = self:getNode(id)
 	if not node or node.name == name then
