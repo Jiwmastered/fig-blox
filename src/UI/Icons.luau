@@ -394,6 +394,25 @@ function Icons.alignVCenter(color)
 	return c
 end
 
+-- Tool icons -------------------------------------------------------------
+
+function Icons.cursor(color)
+	local c = host()
+	seg(c, color, 0.5, 0.5, 0.5, 45) -- shaft (up-left arrow)
+	seg(c, color, 0.32, 0.3, 0.26, 0) -- top barb
+	seg(c, color, 0.3, 0.32, 0.26, 90) -- side barb
+	return c
+end
+
+function Icons.hand(color)
+	local c = host()
+	outline(c, color, 0.5, 0.6, 0.46, 0.5, 4) -- palm
+	seg(c, color, 0.38, 0.32, 0.26, 90) -- fingers
+	seg(c, color, 0.5, 0.28, 0.32, 90)
+	seg(c, color, 0.62, 0.32, 0.26, 90)
+	return c
+end
+
 function Icons.get(name: string)
 	return (Icons :: any)[name]
 end

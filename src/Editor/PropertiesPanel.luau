@@ -465,11 +465,46 @@ end
 function PropertiesPanel:_buildMultiSection(count)
 	local store = self.store
 	local actions = self:_section("Selection", 1)
+
+	-- Align + distribute over the whole selection (Figma align bar).
+	local _, alignControl = Widgets.row("Align", { parent = actions.content, labelWidth = 64 })
+	local function alignBtn(icon, mode)
+		Widgets.iconButton({
+			icon = icon,
+			parent = alignControl,
+			size = Theme.metrics.fieldH,
+			onClick = function()
+				store:alignSelection(mode)
+			end,
+		})
+	end
+	alignBtn(Icons.alignLeft, "left")
+	alignBtn(Icons.alignHCenter, "hcenter")
+	alignBtn(Icons.alignRight, "right")
+	alignBtn(Icons.alignTop, "top")
+	alignBtn(Icons.alignVCenter, "vcenter")
+	alignBtn(Icons.alignBottom, "bottom")
+
+	local _, distControl = Widgets.row("Distribute", { parent = actions.content, labelWidth = 64 })
+	Widgets.iconButton({ icon = Icons.alignHCenter, parent = distControl, size = Theme.metrics.fieldH, onClick = function()
+		store:distributeSelection("x")
+	end })
+	Widgets.iconButton({ icon = Icons.alignVCenter, parent = distControl, size = Theme.metrics.fieldH, onClick = function()
+		store:distributeSelection("y")
+	end })
+
 	Widgets.button({
 		text = "Group selection",
 		parent = actions.content,
 		onClick = function()
 			store:groupSelection()
+		end,
+	})
+	Widgets.button({
+		text = "Ungroup",
+		parent = actions.content,
+		onClick = function()
+			store:ungroupSelection()
 		end,
 	})
 	Widgets.button({

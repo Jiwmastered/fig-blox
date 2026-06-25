@@ -6,16 +6,30 @@ local FigBlox = script:FindFirstAncestor("FigBlox")
 local Create = require(FigBlox.UI.Create)
 local Theme = require(FigBlox.UI.Theme)
 local Widgets = require(FigBlox.UI.Widgets)
+local Drag = require(FigBlox.UI.Drag)
 local Icons = require(FigBlox.UI.Icons)
 local Document = require(FigBlox.Core.Document)
 local NodeTypes = require(FigBlox.Core.NodeTypes)
+
+local UserInputService = game:GetService("UserInputService")
+
+local function modDown(...): boolean
+	for _, k in ipairs({ ... }) do
+		if UserInputService:IsKeyDown(k) then
+			return true
+		end
+	end
+	return false
+end
 
 local LayersPanel = {}
 LayersPanel.__index = LayersPanel
 
 function LayersPanel.new(container: Instance, store)
-	local self = setmetatable({ store = store, rows = {} }, LayersPanel)
+	local self = setmetatable({ store = store, rows = {}, nameLabels = {}, _ordered = {}, filter = "" }, LayersPanel)
+	self.container = container
 	local pal = Theme.palette()
+	local searchH = 28
 
 	local header = Create("Frame", {
 		BackgroundColor3 = pal.headerBg,
@@ -47,15 +61,46 @@ function LayersPanel.new(container: Instance, store)
 	modToggle.AnchorPoint = Vector2.new(1, 0.5)
 	modToggle.Position = UDim2.new(1, -2, 0.5, 0)
 
+	-- Search / filter bar.
+	local searchBar = Create("Frame", {
+		BackgroundColor3 = pal.panelBg,
+		BorderSizePixel = 0,
+		Position = UDim2.fromOffset(0, Theme.metrics.headerH),
+		Size = UDim2.new(1, 0, 0, searchH),
+		Parent = container,
+		Children = { Widgets.padding({ left = 6, right = 6, top = 3, bottom = 3 }) },
+	})
+	local searchBox = Widgets.textInput({
+		placeholder = "Search layers",
+		parent = searchBar,
+		size = UDim2.fromScale(1, 1),
+	})
+	searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+		self.filter = searchBox.Text
+		self:rebuild()
+	end)
+
 	self.scroller = Widgets.scroller({
 		parent = container,
-		size = UDim2.new(1, 0, 1, -Theme.metrics.headerH),
+		size = UDim2.new(1, 0, 1, -(Theme.metrics.headerH + searchH)),
 	})
-	self.scroller.Position = UDim2.fromOffset(0, Theme.metrics.headerH)
+	self.scroller.Position = UDim2.fromOffset(0, Theme.metrics.headerH + searchH)
 	Create("UIListLayout", {
 		FillDirection = Enum.FillDirection.Vertical,
 		SortOrder = Enum.SortOrder.LayoutOrder,
 		Parent = self.scroller,
+	})
+
+	-- Drag-and-drop drop indicator (insertion line / reparent highlight). Sits on
+	-- top of the rows; positions are computed in container-local pixels.
+	self.indicator = Create("Frame", {
+		Name = "DropIndicator",
+		BackgroundTransparency = 1,
+		Active = false,
+		Size = UDim2.fromScale(1, 1),
+		ZIndex = 50,
+		Visible = false,
+		Parent = container,
 	})
 
 	self._viewSig = ""
@@ -65,7 +110,10 @@ function LayersPanel.new(container: Instance, store)
 		if tag == "document" then
 			self:rebuild()
 		elseif tag == "selection" then
-			self:refreshSelection()
+			self:_revealSelection()
+			self:_repaint()
+		elseif tag == "hover" then
+			self:_repaint()
 		elseif tag == "view" then
 			local sig = self:_viewSignature()
 			if sig ~= self._viewSig then
@@ -75,6 +123,34 @@ function LayersPanel.new(container: Instance, store)
 	end)
 
 	return self
+end
+
+-- Reveal (auto-expand ancestors of) the primary selection and scroll it into view.
+function LayersPanel:_revealSelection()
+	local primary = self.store:primary()
+	if not primary then
+		return
+	end
+	-- May trigger a rebuild via the "view" tag; rows are valid again afterwards.
+	self.store:revealNode(primary.id)
+	task.defer(function()
+		local row = self.rows[primary.id]
+		if not row or not row.Parent then
+			return
+		end
+		local rowH = Theme.metrics.rowH
+		local y = (row.LayoutOrder - 1) * rowH
+		local viewH = self.scroller.AbsoluteWindowSize.Y
+		if viewH <= 0 then
+			return
+		end
+		local cur = self.scroller.CanvasPosition.Y
+		if y < cur then
+			self.scroller.CanvasPosition = Vector2.new(0, y)
+		elseif y + rowH > cur + viewH then
+			self.scroller.CanvasPosition = Vector2.new(0, y + rowH - viewH)
+		end
+	end)
 end
 
 function LayersPanel:_viewSignature(): string
@@ -88,12 +164,21 @@ function LayersPanel:_viewSignature(): string
 	return (self.store.showModifiers and "M|" or "_|") .. table.concat(keys, ",")
 end
 
-function LayersPanel:refreshSelection()
+-- Repaint every row's background from selection + hover state (cheap; no rebuild).
+function LayersPanel:_repaint()
 	local pal = Theme.palette()
+	local hovered = self.store.hovered
 	for id, row in pairs(self.rows) do
-		local selected = self.store:isSelected(id)
-		row.BackgroundColor3 = selected and pal.selected or pal.panelBg
-		row.BackgroundTransparency = selected and 0 or 1
+		if self.store:isSelected(id) then
+			row.BackgroundColor3 = pal.selected
+			row.BackgroundTransparency = 0
+		elseif id == hovered then
+			row.BackgroundColor3 = pal.itemHover
+			row.BackgroundTransparency = 0
+		else
+			row.BackgroundColor3 = pal.panelBg
+			row.BackgroundTransparency = 1
+		end
 	end
 end
 
@@ -153,16 +238,34 @@ function LayersPanel:_buildRow(node, depth: number, order: number, isRoot: boole
 	})
 	self.rows[node.id] = row
 
+	-- Indent guide rails: a faint vertical line per ancestor depth level. Per-row
+	-- 1px lines at the same x line up across rows into continuous nesting rails.
+	for k = 1, depth do
+		Create("Frame", {
+			BackgroundColor3 = pal.dimText,
+			BackgroundTransparency = 0.6,
+			BorderSizePixel = 0,
+			Position = UDim2.fromOffset(8 + (k - 1) * Theme.metrics.indent + 3, 0),
+			Size = UDim2.new(0, 1, 1, 0),
+			Parent = row,
+		})
+	end
+
+	-- Hover is reported to the store so the canvas highlights the same node (and
+	-- vice-versa); _repaint paints the row from store.hovered.
 	row.MouseEnter:Connect(function()
-		if not store:isSelected(node.id) then
-			row.BackgroundColor3 = pal.itemHover
-			row.BackgroundTransparency = 0
-		end
+		store:setHover(node.id)
 	end)
 	row.MouseLeave:Connect(function()
-		if not store:isSelected(node.id) then
-			row.BackgroundColor3 = pal.panelBg
-			row.BackgroundTransparency = 1
+		if store.hovered == node.id then
+			store:setHover(nil)
+		end
+	end)
+
+	-- Right-click: context menu (selects the row first if it wasn't selected).
+	row.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton2 then
+			self:_openContextMenu(node, input.Position.X, input.Position.Y)
 		end
 	end)
 
@@ -207,6 +310,7 @@ function LayersPanel:_buildRow(node, depth: number, order: number, isRoot: boole
 		Size = UDim2.new(1, -(indent + 26) - 44, 1, 0),
 		Parent = row,
 	})
+	self.nameLabels[node.id] = nameLabel
 
 	-- visibility + lock toggles (not on the root)
 	if not isRoot then
@@ -239,22 +343,229 @@ function LayersPanel:_buildRow(node, depth: number, order: number, isRoot: boole
 		end)
 	end
 
-	-- selection + double-click rename
+	-- Left-press gesture: selection (Figma tree semantics — Shift=range, Ctrl=toggle,
+	-- plain=select-only), double-click rename, and drag-to-reorder/reparent.
 	local lastClick = 0
-	row.Activated:Connect(function()
+	row.InputBegan:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+			return
+		end
+		local startPos = Vector2.new(input.Position.X, input.Position.Y)
 		local now = os.clock()
-		if now - lastClick < 0.32 and store:isSelected(node.id) then
+		local isDouble = now - lastClick < 0.32
+		lastClick = now
+
+		local shift = modDown(Enum.KeyCode.LeftShift, Enum.KeyCode.RightShift)
+		local ctrl = modDown(Enum.KeyCode.LeftControl, Enum.KeyCode.RightControl, Enum.KeyCode.LeftMeta, Enum.KeyCode.RightMeta)
+
+		if isDouble and store:isSelected(node.id) and not shift and not ctrl then
 			self:_startRename(node, nameLabel)
+			return
+		end
+
+		-- Select on press; defer collapsing a multi-selection to a no-drag release
+		-- so the whole selection can be dragged as a group.
+		local pendingSelectOnly = false
+		if shift then
+			store:selectRange(node.id)
+		elseif ctrl then
+			store:toggleSelection(node.id)
+		elseif store:isSelected(node.id) and #store.selection > 1 then
+			pendingSelectOnly = true
 		else
-			local UserInputService = game:GetService("UserInputService")
-			if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) or UserInputService:IsKeyDown(Enum.KeyCode.RightShift) then
-				store:toggleSelection(node.id)
-			else
+			store:syncContextTo(node.id)
+			store:selectOnly(node.id)
+		end
+
+		local moved = false
+		Drag.begin(input, function(pos)
+			if not moved and (pos - startPos).Magnitude < 4 then
+				return
+			end
+			moved = true
+			self:_updateDropIndicator(pos.Y, node)
+		end, function()
+			self:_clearDropIndicator()
+			if moved then
+				self:_performDrop(node)
+			elseif pendingSelectOnly then
+				store:syncContextTo(node.id)
 				store:selectOnly(node.id)
 			end
-		end
-		lastClick = now
+		end)
 	end)
+end
+
+-- Drag-and-drop ----------------------------------------------------------
+
+-- Resolve a pointer Y (widget-space px) to a drop target. Returns
+-- { parentId, index, mode = "before"|"after"|"into", depth } or nil.
+function LayersPanel:_resolveDrop(pointerY: number)
+	local rowH = Theme.metrics.rowH
+	for _, entry in ipairs(self._ordered) do
+		local row = self.rows[entry.node.id]
+		if row and row.Parent then
+			local top = row.AbsolutePosition.Y
+			if pointerY >= top and pointerY < top + rowH then
+				local frac = (pointerY - top) / rowH
+				local node, parent = entry.node, entry.parent
+				if node == self.store.document then
+					return { parentId = node.id, index = nil, mode = "into", depth = entry.depth }
+				end
+				if Document.canHaveChildren(node) and frac > 0.25 and frac < 0.75 then
+					return { parentId = node.id, index = nil, mode = "into", depth = entry.depth + 1 }
+				elseif frac < 0.5 then
+					return { parentId = parent.id, index = Document.indexOfChild(parent, node), mode = "before", depth = entry.depth }
+				else
+					return { parentId = parent.id, index = (Document.indexOfChild(parent, node) or 0) + 1, mode = "after", depth = entry.depth }
+				end
+			end
+		end
+	end
+	return nil
+end
+
+function LayersPanel:_updateDropIndicator(pointerY: number, draggedNode)
+	local drop = self:_resolveDrop(pointerY)
+	-- Reject dropping a node into its own subtree (the move would be a no-op anyway).
+	if drop and Document.isAncestor(self.store.document, draggedNode.id, drop.parentId) then
+		drop = nil
+	end
+	self._drop = drop
+	self.indicator:ClearAllChildren()
+	if not drop then
+		self.indicator.Visible = false
+		return
+	end
+	self.indicator.Visible = true
+	local pal = Theme.palette()
+	local cAbs = self.container.AbsolutePosition
+	if drop.mode == "into" then
+		local row = self.rows[drop.parentId]
+		if row then
+			Create("Frame", {
+				Position = UDim2.fromOffset(0, row.AbsolutePosition.Y - cAbs.Y),
+				Size = UDim2.new(1, 0, 0, Theme.metrics.rowH),
+				BackgroundColor3 = pal.accent,
+				BackgroundTransparency = 0.85,
+				BorderSizePixel = 0,
+				ZIndex = 50,
+				Parent = self.indicator,
+				Children = { Widgets.stroke(pal.accent, 1.5) },
+			})
+		end
+	else
+		-- Insertion line between rows, indented to the target depth.
+		local row = self:_rowForDrop(drop)
+		local y
+		if drop.mode == "before" and row then
+			y = row.AbsolutePosition.Y - cAbs.Y
+		elseif row then
+			y = row.AbsolutePosition.Y - cAbs.Y + Theme.metrics.rowH
+		else
+			y = 0
+		end
+		local indent = 8 + drop.depth * Theme.metrics.indent
+		Create("Frame", {
+			Position = UDim2.fromOffset(indent, y - 1),
+			Size = UDim2.new(1, -indent - 4, 0, 2),
+			BackgroundColor3 = pal.accent,
+			BorderSizePixel = 0,
+			ZIndex = 51,
+			Parent = self.indicator,
+		})
+	end
+end
+
+-- Find a representative row for a before/after insertion line.
+function LayersPanel:_rowForDrop(drop)
+	local parent = self.store:getNode(drop.parentId)
+	if not parent or not drop.index then
+		return nil
+	end
+	local refChild = parent.children[drop.mode == "before" and drop.index or (drop.index - 1)]
+	return refChild and self.rows[refChild.id] or nil
+end
+
+function LayersPanel:_clearDropIndicator()
+	self.indicator:ClearAllChildren()
+	self.indicator.Visible = false
+end
+
+function LayersPanel:_performDrop(draggedNode)
+	local drop = self._drop
+	self._drop = nil
+	if not drop then
+		return
+	end
+	local store = self.store
+	local ids = store:isSelected(draggedNode.id) and table.clone(store.selection) or { draggedNode.id }
+
+	-- Skip an effective no-op single reorder (drop right where it already is).
+	if #ids == 1 and drop.mode ~= "into" then
+		local _, parent, index = Document.find(store.document, ids[1])
+		if parent and parent.id == drop.parentId and index and (drop.index == index or drop.index == index + 1) then
+			return
+		end
+	end
+	store:moveNodes(ids, drop.parentId, drop.index)
+end
+
+function LayersPanel:_openContextMenu(node, absX: number, absY: number)
+	local store = self.store
+	if not store:isSelected(node.id) then
+		store:syncContextTo(node.id)
+		store:selectOnly(node.id)
+	end
+	local isRoot = node == store.document
+	local notRoot = not isRoot
+	local single = #store.selection <= 1
+	local items = {
+		{ label = "Rename", shortcut = "F2", enabled = notRoot and single, onClick = function()
+			local nl = self.nameLabels[node.id]
+			if nl then
+				self:_startRename(node, nl)
+			end
+		end },
+		{ label = "Duplicate", shortcut = "Ctrl+D", enabled = notRoot, onClick = function()
+			store:duplicateSelection()
+		end },
+		{ divider = true },
+		{ label = "Copy", shortcut = "Ctrl+C", enabled = notRoot, onClick = function()
+			store:copySelection()
+		end },
+		{ label = "Cut", shortcut = "Ctrl+X", enabled = notRoot, onClick = function()
+			store:cutSelection()
+		end },
+		{ label = "Paste", shortcut = "Ctrl+V", enabled = store:hasClipboard(), onClick = function()
+			store:paste()
+		end },
+		{ divider = true },
+		{ label = "Group selection", shortcut = "Ctrl+G", enabled = notRoot, onClick = function()
+			store:groupSelection()
+		end },
+		{ label = "Ungroup", shortcut = "Ctrl+Shift+G", enabled = notRoot, onClick = function()
+			store:ungroupSelection()
+		end },
+		{ label = "Bring to front", shortcut = "Ctrl+]", enabled = notRoot, onClick = function()
+			store:bringToFront(node.id)
+		end },
+		{ label = "Send to back", shortcut = "Ctrl+[", enabled = notRoot, onClick = function()
+			store:sendToBack(node.id)
+		end },
+		{ divider = true },
+		{ label = node.locked and "Unlock" or "Lock", enabled = notRoot, onClick = function()
+			store:setLocked(node.id, not node.locked)
+		end },
+		{ label = (node.props.Visible == false) and "Show" or "Hide", enabled = notRoot, onClick = function()
+			store:toggleVisible(node.id)
+		end },
+		{ divider = true },
+		{ label = "Delete", shortcut = "Del", danger = true, enabled = notRoot, onClick = function()
+			store:deleteSelection()
+		end },
+	}
+	Widgets.contextMenu(items, absX, absY)
 end
 
 function LayersPanel:rebuild()
@@ -265,15 +576,50 @@ function LayersPanel:rebuild()
 		end
 	end
 	table.clear(self.rows)
+	table.clear(self.nameLabels)
+	table.clear(self._ordered)
 
 	local store = self.store
+	local filter = (self.filter or ""):lower()
 	local order = 0
+
+	if filter ~= "" then
+		-- Filtered view: show every node whose name matches, plus its ancestors for
+		-- context. Collapse state is ignored while searching.
+		local show = {}
+		Document.walk(store.document, function(node)
+			if Document.isModifier(node) and not store.showModifiers then
+				return false
+			end
+			if string.find(node.name:lower(), filter, 1, true) then
+				show[node.id] = true
+				for _, anc in ipairs(Document.ancestorsOf(store.document, node.id)) do
+					show[anc.id] = true
+				end
+			end
+			return true
+		end)
+		Document.walk(store.document, function(node, parent, depth)
+			if Document.isModifier(node) and not store.showModifiers then
+				return true
+			end
+			if show[node.id] then
+				order += 1
+				self:_buildRow(node, depth, order, node == store.document)
+				table.insert(self._ordered, { node = node, parent = parent, depth = depth })
+			end
+			return true
+		end)
+		return
+	end
+
 	Document.walk(store.document, function(node, parent, depth)
 		if Document.isModifier(node) and not store.showModifiers then
 			return true
 		end
 		order += 1
 		self:_buildRow(node, depth, order, node == store.document)
+		table.insert(self._ordered, { node = node, parent = parent, depth = depth })
 		if not store:isExpanded(node.id) then
 			return false
 		end

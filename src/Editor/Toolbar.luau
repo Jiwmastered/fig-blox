@@ -69,18 +69,39 @@ function Toolbar.new(container: Instance, store, actions)
 		return order
 	end
 
-	-- Insert shapes
-	for _, kind in ipairs(NodeTypes.insertOrder) do
-		local def = NodeTypes.get(kind)
-		Widgets.iconButton({
-			icon = Icons.get(def.icon),
+	-- Tool buttons set the active tool; the canvas switches behavior (Move = select/
+	-- drag, a shape tool = draw-to-create, Hand = pan). Active state mirrors store.tool.
+	local toolRefreshers = {}
+	local function toolButton(icon, tool)
+		local _, refresh = Widgets.iconButton({
+			icon = icon,
 			parent = left,
 			layoutOrder = ord(),
+			active = store.tool == tool,
 			onClick = function()
-				store:insertNode(kind)
+				store:setTool(tool)
 			end,
 		})
+		toolRefreshers[tool] = refresh
 	end
+
+	toolButton(Icons.cursor, "move")
+	toolButton(Icons.hand, "hand")
+	sep(left, ord())
+
+	-- Shape tools (each value is a NodeTypes kind, armed for draw-to-create).
+	for _, kind in ipairs(NodeTypes.insertOrder) do
+		local def = NodeTypes.get(kind)
+		toolButton(Icons.get(def.icon), kind)
+	end
+
+	self._toolSub = store:subscribe(function(tag)
+		if tag == "view" then
+			for tool, refresh in pairs(toolRefreshers) do
+				refresh(store.tool == tool)
+			end
+		end
+	end)
 
 	sep(left, ord())
 
@@ -101,6 +122,12 @@ function Toolbar.new(container: Instance, store, actions)
 	Widgets.button({ text = "Export", primary = true, parent = right, layoutOrder = 4, size = UDim2.fromOffset(56, Theme.metrics.fieldH + 2), onClick = actions.onExport })
 
 	return self
+end
+
+function Toolbar:destroy()
+	if self._toolSub then
+		self._toolSub:Disconnect()
+	end
 end
 
 return Toolbar

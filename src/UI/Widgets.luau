@@ -116,6 +116,133 @@ function Widgets.popup(trigger: GuiObject, width: number, height: number, builde
 	return panel, close
 end
 
+-- A floating context menu anchored at an absolute widget-space point. Reuses the
+-- popup overlay/backdrop machinery. items = array of
+--   { label, shortcut?, onClick, enabled?, divider?, danger? }.
+function Widgets.contextMenu(items, absX: number, absY: number)
+	Widgets.closePopups()
+	if not overlay then
+		return
+	end
+	local pal = Theme.palette()
+	local backdrop = Create("TextButton", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		Text = "",
+		AutoButtonColor = false,
+		ZIndex = 500,
+		Parent = overlay,
+	})
+	activePopup = backdrop
+
+	local rowH = Theme.metrics.fieldH + 4
+	local width = 176
+	local height = 8
+	for _, it in ipairs(items) do
+		height += it.divider and 7 or rowH
+	end
+
+	local oAbs = (overlay :: any).AbsolutePosition
+	local oSize = (overlay :: any).AbsoluteSize
+	local x = Util.clamp(absX - oAbs.X, 4, math.max(4, oSize.X - width - 4))
+	local y = Util.clamp(absY - oAbs.Y, 4, math.max(4, oSize.Y - height - 4))
+
+	local panel = Create("Frame", {
+		Position = UDim2.fromOffset(x, y),
+		Size = UDim2.fromOffset(width, height),
+		BackgroundColor3 = pal.panelBg,
+		Active = true,
+		ZIndex = 501,
+		Parent = backdrop,
+		Children = { Widgets.corner(6), Widgets.stroke(pal.border, 1), Widgets.vlist(0), Widgets.padding(4) },
+	})
+
+	local function close()
+		Widgets.closePopups()
+	end
+	backdrop.MouseButton1Click:Connect(close)
+	backdrop.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton2 then
+			close()
+		end
+	end)
+
+	for i, it in ipairs(items) do
+		if it.divider then
+			local slot = Create("Frame", {
+				BackgroundTransparency = 1,
+				Size = UDim2.new(1, 0, 0, 7),
+				LayoutOrder = i,
+				ZIndex = 502,
+				Parent = panel,
+			})
+			Create("Frame", {
+				BackgroundColor3 = pal.divider,
+				BorderSizePixel = 0,
+				AnchorPoint = Vector2.new(0, 0.5),
+				Position = UDim2.fromScale(0, 0.5),
+				Size = UDim2.new(1, 0, 0, 1),
+				ZIndex = 502,
+				Parent = slot,
+			})
+		else
+			local enabled = it.enabled ~= false
+			local item = Create("TextButton", {
+				Text = "",
+				AutoButtonColor = false,
+				BackgroundColor3 = pal.itemHover,
+				BackgroundTransparency = 1,
+				Size = UDim2.new(1, 0, 0, rowH),
+				LayoutOrder = i,
+				ZIndex = 502,
+				Parent = panel,
+				Children = { Widgets.corner(4), Widgets.padding({ left = 8, right = 8 }) },
+			})
+			Create("TextLabel", {
+				Text = it.label,
+				BackgroundTransparency = 1,
+				FontFace = Theme.font.regular,
+				TextSize = 13,
+				TextColor3 = (not enabled) and pal.dimText or (it.danger and pal.danger or pal.text),
+				TextXAlignment = Enum.TextXAlignment.Left,
+				Size = UDim2.new(1, -52, 1, 0),
+				ZIndex = 503,
+				Parent = item,
+			})
+			if it.shortcut then
+				Create("TextLabel", {
+					Text = it.shortcut,
+					BackgroundTransparency = 1,
+					FontFace = Theme.font.regular,
+					TextSize = 12,
+					TextColor3 = pal.dimText,
+					TextXAlignment = Enum.TextXAlignment.Right,
+					AnchorPoint = Vector2.new(1, 0),
+					Position = UDim2.fromScale(1, 0),
+					Size = UDim2.new(0, 52, 1, 0),
+					ZIndex = 503,
+					Parent = item,
+				})
+			end
+			if enabled then
+				item.MouseEnter:Connect(function()
+					item.BackgroundTransparency = 0
+				end)
+				item.MouseLeave:Connect(function()
+					item.BackgroundTransparency = 1
+				end)
+				item.Activated:Connect(function()
+					close()
+					if it.onClick then
+						it.onClick()
+					end
+				end)
+			end
+		end
+	end
+	return panel, close
+end
+
 -- Text -------------------------------------------------------------------
 
 function Widgets.label(text: string, opts)

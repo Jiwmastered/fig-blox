@@ -152,6 +152,100 @@ function Document.countElements(root: Node): number
 	return count
 end
 
+-- Ordered chain of a node's ancestors, from the root down to (but excluding) the
+-- node itself. Empty if the node is the root or not found. Used to auto-expand the
+-- Layers tree so a selected node is revealed.
+function Document.ancestorsOf(root: Node, id: string): { Node }
+	local path = Document.pathTo(root, id)
+	if not path then
+		return {}
+	end
+	table.remove(path) -- drop the node itself; keep its ancestors
+	return path
+end
+
+-- The siblings of `id` (the children array of its parent) plus its index in that
+-- array. Returns nil if the node is the root or not found. Used for Tab cycling
+-- and contiguous range selection.
+function Document.siblingsOf(root: Node, id: string): ({ Node }?, number?)
+	local _, parent, index = Document.find(root, id)
+	if parent and index then
+		return parent.children, index
+	end
+	return nil, nil
+end
+
+-- The nearest common ancestor of a set of ids, or the root as a fallback. Used to
+-- scope grouping and align/distribute.
+function Document.commonParent(root: Node, ids: { string }): Node?
+	local paths = {}
+	for _, id in ipairs(ids) do
+		local p = Document.pathTo(root, id)
+		if p then
+			table.insert(paths, p)
+		end
+	end
+	if #paths == 0 then
+		return root
+	end
+	local common = root
+	local depth = 1
+	while true do
+		local candidate: Node? = paths[1][depth]
+		if not candidate then
+			break
+		end
+		for _, p in ipairs(paths) do
+			if p[depth] ~= candidate then
+				return common
+			end
+		end
+		-- Don't descend past a node that is itself one of the ids.
+		if table.find(ids, candidate.id) then
+			return common
+		end
+		common = candidate
+		depth += 1
+	end
+	return common
+end
+
+-- Set of every id in a subtree (inclusive). Used to exclude a dragged subtree from
+-- canvas reparent hit-testing.
+function Document.descendantIdSet(node: Node): { [string]: boolean }
+	local set = {}
+	Document.walk(node, function(n)
+		set[n.id] = true
+	end)
+	return set
+end
+
+-- Flatten the tree into the same top-to-bottom order the Layers panel shows:
+-- depth-first, honoring per-node expanded state and the show-modifiers flag.
+-- opts = { isExpanded: (id)->bool, showModifiers: bool }. Each entry is
+-- { node, parent, depth }. Shared by the Layers rebuild and range selection so
+-- both agree on row order.
+function Document.flatten(root: Node, opts): { { node: Node, parent: Node?, depth: number } }
+	opts = opts or {}
+	local isExpanded = opts.isExpanded
+	local showModifiers = opts.showModifiers == true
+	local out = {}
+	local function rec(node: Node, parent: Node?, depth: number)
+		if Document.isModifier(node) and not showModifiers then
+			return
+		end
+		table.insert(out, { node = node, parent = parent, depth = depth })
+		if isExpanded and not isExpanded(node.id) then
+			return
+		end
+		for _, child in ipairs(node.children) do
+			rec(child, node, depth + 1)
+		end
+	end
+	rec(root, nil, 0)
+	return out
+end
+
 -- True if `maybeAncestor` is the same as, or an ancestor of, the node `id`.
 -- Used to forbid reparenting a node into its own subtree.
 function Document.isAncestor(root: Node, maybeAncestorId: string, id: string): boolean

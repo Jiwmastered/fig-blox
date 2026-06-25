@@ -48,6 +48,9 @@ end
 local function altHeld()
 	return keyDown(Enum.KeyCode.LeftAlt, Enum.KeyCode.RightAlt)
 end
+local function spaceHeld()
+	return keyDown(Enum.KeyCode.Space)
+end
 
 local function rectOf(inst: Instance)
 	return { x = inst.AbsolutePosition.X, y = inst.AbsolutePosition.Y, w = inst.AbsoluteSize.X, h = inst.AbsoluteSize.Y }
@@ -132,10 +135,14 @@ function Canvas.new(container: Instance, store)
 		if tag == "document" then
 			self.renderer:render(store.document)
 			self.handles:update()
+			self:_renderHover()
 		elseif tag == "view" then
 			self:applyView()
 		elseif tag == "selection" then
 			self.handles:update()
+			self:_renderHover()
+		elseif tag == "hover" then
+			self:_renderHover()
 		end
 	end)
 
@@ -240,35 +247,6 @@ function Canvas:hitTest(px: number, py: number): string?
 	return result
 end
 
-function Canvas:_topLevelId(deepestId: string): string
-	local path = Document.pathTo(self.store.document, deepestId)
-	if path and path[2] then
-		return path[2].id
-	end
-	return deepestId
-end
-
--- Which node a normal (no-modifier) click would target, given the current
--- selection: usually the top-level group, but one level deeper after drilling.
-function Canvas:_clickTarget(deepestId: string, isDouble: boolean): string
-	local path = Document.pathTo(self.store.document, deepestId)
-	if not path or not path[2] then
-		return deepestId
-	end
-	if not isDouble then
-		return path[2].id
-	end
-	local primary = self.store:primary()
-	if primary then
-		for i, n in ipairs(path) do
-			if n.id == primary.id then
-				return path[i + 1] and path[i + 1].id or n.id
-			end
-		end
-	end
-	return path[2].id
-end
-
 -- Drawing helpers --------------------------------------------------------
 
 function Canvas:drawGuides(list)
@@ -285,20 +263,30 @@ function Canvas:drawGuides(list)
 	end
 end
 
+-- Compute the node a click would select under (px,py) and publish it as the
+-- store hover; the actual highlight is drawn by _renderHover (so hovering a row
+-- in the Layers panel highlights here too, and vice-versa).
 function Canvas:updateHover(px: number, py: number)
-	self.hover:ClearAllChildren()
 	if Drag.isActive() then
+		self.store:setHover(nil)
 		return
 	end
 	local hit = self:hitTest(px, py)
 	if not hit then
+		self.store:setHover(nil)
 		return
 	end
-	local targetId = ctrlHeld() and hit or self:_topLevelId(hit)
-	if self.store:isSelected(targetId) then
-		return -- already shown by the selection handles
+	local targetId = ctrlHeld() and hit or self.store:peekClick(hit)
+	self.store:setHover(targetId)
+end
+
+function Canvas:_renderHover()
+	self.hover:ClearAllChildren()
+	local id = self.store.hovered
+	if not id or self.store:isSelected(id) then
+		return -- nothing, or already shown by the selection handles
 	end
-	local inst = self.renderer:getInstance(targetId)
+	local inst = self.renderer:getInstance(id)
 	if inst and inst:IsA("GuiObject") then
 		local pal = Theme.palette()
 		local rectPos = inst.AbsolutePosition - self.viewport.AbsolutePosition
@@ -306,6 +294,64 @@ function Canvas:updateHover(px: number, py: number)
 			Position = UDim2.fromOffset(rectPos.X, rectPos.Y),
 			Size = UDim2.fromOffset(inst.AbsoluteSize.X, inst.AbsoluteSize.Y),
 			BackgroundTransparency = 1,
+			Active = false,
+			ZIndex = 18,
+			Parent = self.hover,
+			Children = { Widgets.stroke(pal.accent, 1.5) },
+		})
+	end
+end
+
+-- Deepest container (canHaveChildren) whose rect holds the point, skipping any id
+-- in `exclude` (the dragged subtree). Falls back to the root/artboard. Used for
+-- drag-to-reparent.
+function Canvas:_containerUnder(px: number, py: number, exclude: { [string]: boolean }): string
+	local idMap = self.renderer.idMap
+	local root = self.store.document
+	local found: string? = nil
+	local function rec(node, visible: boolean)
+		if exclude[node.id] then
+			return
+		end
+		local nodeVisible = visible and (node == root or node.props.Visible ~= false)
+		if not nodeVisible then
+			return
+		end
+		for i = #node.children, 1, -1 do
+			rec(node.children[i], nodeVisible)
+			if found then
+				return
+			end
+		end
+		if Document.canHaveChildren(node) and not node.locked then
+			local inst = idMap[node.id]
+			if inst and inst:IsA("GuiObject") then
+				local ap, asz = inst.AbsolutePosition, inst.AbsoluteSize
+				if Util.pointInRect(px, py, ap.X, ap.Y, asz.X, asz.Y) then
+					found = node.id
+				end
+			end
+		end
+	end
+	rec(root, true)
+	return found or root.id
+end
+
+function Canvas:_drawReparentTarget(targetId: string?, skipParentId: string?)
+	self.hover:ClearAllChildren()
+	if not targetId or targetId == self.store.document.id or targetId == skipParentId then
+		return
+	end
+	local inst = self.renderer:getInstance(targetId)
+	if inst and inst:IsA("GuiObject") then
+		local pal = Theme.palette()
+		local rp = inst.AbsolutePosition - self.viewport.AbsolutePosition
+		Create("Frame", {
+			Position = UDim2.fromOffset(rp.X, rp.Y),
+			Size = UDim2.fromOffset(inst.AbsoluteSize.X, inst.AbsoluteSize.Y),
+			BackgroundColor3 = pal.accent,
+			BackgroundTransparency = 0.92,
+			BorderSizePixel = 0,
 			Active = false,
 			ZIndex = 18,
 			Parent = self.hover,
@@ -363,6 +409,14 @@ function Canvas:_beginMove(startMouse: Vector2, input: InputObject)
 	if #sel == 0 then
 		return
 	end
+	-- Alt-drag duplicates: clone in place and drag the copies (Figma). The clone's
+	-- snapshot covers the whole gesture, so the move loop must not record again.
+	local recordedByDuplicate = false
+	if altHeld() then
+		store:duplicateInPlace()
+		sel = store:getSelectedNodes()
+		recordedByDuplicate = true
+	end
 	local single = #sel == 1
 	local primary = sel[1]
 	local starts = {}
@@ -373,9 +427,21 @@ function Canvas:_beginMove(startMouse: Vector2, input: InputObject)
 		end
 	end
 	local refs = single and self:_collectRefs(primary) or {}
-	local recorded = false
+	local recorded = recordedByDuplicate
+
+	-- Exclude every dragged subtree from reparent hit-testing.
+	local exclude = {}
+	for _, node in ipairs(sel) do
+		for id in pairs(Document.descendantIdSet(node)) do
+			exclude[id] = true
+		end
+	end
+	local _, startParent = Document.find(store.document, primary.id)
+	local startParentId = startParent and startParent.id or store.document.id
+	local lastPos = startMouse
 
 	Drag.begin(input, function(pos)
+		lastPos = pos
 		local dx = pos.X - startMouse.X
 		local dy = pos.Y - startMouse.Y
 		if dx == 0 and dy == 0 then
@@ -394,7 +460,7 @@ function Canvas:_beginMove(startMouse: Vector2, input: InputObject)
 		end
 
 		local guides = {}
-		if single and not altHeld() then
+		if single then
 			local s = starts[primary.id]
 			if s then
 				local sdx, sdy, g = Snap.move({ x = s.x + dx, y = s.y + dy, w = s.w, h = s.h }, refs)
@@ -407,18 +473,125 @@ function Canvas:_beginMove(startMouse: Vector2, input: InputObject)
 			self:_setPositionAbs(id, s.x + dx, s.y + dy, s.w, s.h)
 		end
 		self:drawGuides(guides)
+		-- Prospective reparent target (skip the node's current parent / the artboard).
+		self:_drawReparentTarget(self:_containerUnder(pos.X, pos.Y, exclude), startParentId)
 		self.handles:update()
 	end, function()
 		self:drawGuides({})
+		self.hover:ClearAllChildren()
+		if recorded then
+			self:_finishReparent(sel, lastPos, exclude)
+		end
 	end)
 end
 
-function Canvas:_beginMarquee(startMouse: Vector2, additive: boolean, input: InputObject)
+-- After a move, if the pointer is over a different container, reparent the dragged
+-- nodes into it while keeping their on-screen position. Part of the same undo step
+-- as the move (uses store:mutate, no extra snapshot).
+function Canvas:_finishReparent(sel, lastPos: Vector2, exclude)
 	local store = self.store
-	local original = additive and table.clone(store.selection) or {}
-	if not additive then
-		store:clearSelection()
+	local targetId = self:_containerUnder(lastPos.X, lastPos.Y, exclude)
+	local targetNode = store:getNode(targetId)
+	if not targetNode or not Document.canHaveChildren(targetNode) then
+		return
 	end
+	local toMove, preRects = {}, {}
+	for _, node in ipairs(sel) do
+		local _, parent = Document.find(store.document, node.id)
+		if parent and parent.id ~= targetId and not Document.isAncestor(store.document, node.id, targetId) then
+			local inst = self.renderer:getInstance(node.id)
+			if inst then
+				preRects[node.id] = { x = inst.AbsolutePosition.X, y = inst.AbsolutePosition.Y, w = inst.AbsoluteSize.X, h = inst.AbsoluteSize.Y }
+				table.insert(toMove, node.id)
+			end
+		end
+	end
+	if #toMove == 0 then
+		return
+	end
+	store:mutate(function(doc)
+		for _, id in ipairs(toMove) do
+			local n = Document.removeById(doc, id)
+			if n then
+				Document.insert(targetNode, n)
+			end
+		end
+	end)
+	store.expanded[targetId] = true
+	store:syncContextTo(toMove[1])
+	-- Preserve on-screen position AND size (scale is relative to the new parent).
+	for id, r in pairs(preRects) do
+		local node = store:getNode(id)
+		local _, parent = Document.find(store.document, id)
+		local parentInst = parent and self.renderer:getInstance(parent.id) or self.artboard
+		if node and parentInst then
+			self.handles:_applyRect(node, parentInst, r.x, r.y, r.w, r.h)
+		end
+	end
+end
+
+-- Rubber-band selection. Candidates are the direct children of `scopeNode` (the
+-- frame you've entered), or the top-level items when scopeNode is nil. This mirrors
+-- the click model: marquee selects siblings at the current depth, like Figma.
+-- Draw-to-create: press-drag on the canvas to size a new node of `kind` under the
+-- container the drag started in; a click (no drag) drops a default-sized node.
+-- Reverts to the Move tool afterwards (Figma default).
+function Canvas:_beginDraw(kind: string, startMouse: Vector2, input: InputObject)
+	local store = self.store
+	local pal = Theme.palette()
+	local vpAbs = self.viewport.AbsolutePosition
+	local parentId = self:_containerUnder(startMouse.X, startMouse.Y, {})
+	local lastPos = startMouse
+	local dragged = false
+
+	Drag.begin(input, function(pos)
+		lastPos = pos
+		if (pos - startMouse).Magnitude >= 3 then
+			dragged = true
+		end
+		local x, y = math.min(startMouse.X, pos.X), math.min(startMouse.Y, pos.Y)
+		local w, h = math.abs(pos.X - startMouse.X), math.abs(pos.Y - startMouse.Y)
+		self.marquee:ClearAllChildren()
+		Create("Frame", {
+			Position = UDim2.fromOffset(x - vpAbs.X, y - vpAbs.Y),
+			Size = UDim2.fromOffset(w, h),
+			BackgroundColor3 = pal.accent,
+			BackgroundTransparency = 0.8,
+			BorderSizePixel = 0,
+			ZIndex = 24,
+			Parent = self.marquee,
+			Children = { Widgets.stroke(pal.accent, 1) },
+		})
+	end, function()
+		self.marquee:ClearAllChildren()
+		local node = store:insertNode(kind, parentId)
+		if node and dragged then
+			local x, y = math.min(startMouse.X, lastPos.X), math.min(startMouse.Y, lastPos.Y)
+			local w, h = math.abs(lastPos.X - startMouse.X), math.abs(lastPos.Y - startMouse.Y)
+			if w > 2 and h > 2 then
+				local parentInst = self.renderer:getInstance(parentId) or self.artboard
+				self.handles:_applyRect(node, parentInst, x, y, w, h)
+			end
+		end
+		store:setTool("move")
+	end)
+end
+
+function Canvas:_beginMarquee(startMouse: Vector2, additive: boolean, input: InputObject, scopeNode)
+	local store = self.store
+	local contextNode
+	if scopeNode then
+		contextNode = scopeNode
+		if not additive then
+			store:setSelection({}) -- clear without leaving the frame's context
+		end
+	else
+		if not additive then
+			store:clearSelection() -- empty canvas: also exit to the root scope
+		end
+		contextNode = store.document
+	end
+	local original = additive and table.clone(store.selection) or {}
 	local pal = Theme.palette()
 	local vpAbs = self.viewport.AbsolutePosition
 
@@ -438,7 +611,7 @@ function Canvas:_beginMarquee(startMouse: Vector2, additive: boolean, input: Inp
 		})
 
 		local ids = table.clone(original)
-		for _, child in ipairs(store.document.children) do
+		for _, child in ipairs(contextNode.children) do
 			if not Document.isModifier(child) and child.props.Visible ~= false and not child.locked then
 				local inst = self.renderer:getInstance(child.id)
 				if inst and inst:IsA("GuiObject") then
@@ -462,13 +635,27 @@ function Canvas:_bindInput()
 		self:updateHover(x, y)
 	end)
 	self.catcher.MouseLeave:Connect(function()
-		self.hover:ClearAllChildren()
+		self.store:setHover(nil)
 	end)
 
 	self.catcher.InputBegan:Connect(function(input)
 		local pos = Vector2.new(input.Position.X, input.Position.Y)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 then
 			Widgets.closePopups()
+			-- Space or Hand tool + left-drag pans (like the middle-mouse pan).
+			if spaceHeld() or store.tool == "hand" then
+				local v = store.view
+				local startPanX, startPanY = v.panX, v.panY
+				Drag.begin(input, function(p)
+					store:setView({ panX = startPanX + (p.X - pos.X), panY = startPanY + (p.Y - pos.Y) })
+				end)
+				return
+			end
+			-- A shape tool is armed: draw-to-create instead of select.
+			if store.tool ~= "move" then
+				self:_beginDraw(store.tool, pos, input)
+				return
+			end
 			local now = os.clock()
 			local isDouble = (now - self._lastClickT < 0.32) and (pos - self._lastClickPos).Magnitude < 6
 			self._lastClickT = now
@@ -476,15 +663,25 @@ function Canvas:_bindInput()
 
 			local hit = self:hitTest(pos.X, pos.Y)
 			if not hit then
+				-- Empty canvas: marquee (clearSelection inside also resets context).
 				self:_beginMarquee(pos, shiftHeld(), input)
 				return
 			end
 
 			local target
 			if ctrlHeld() then
-				target = hit
+				target = hit -- deepest node
+				store:syncContextTo(target) -- keep clicking at this depth afterwards
 			else
-				target = self:_clickTarget(hit, isDouble)
+				target = store:resolveClick(hit, { double = isDouble })
+			end
+
+			-- Clicking the empty background of the frame you're already inside starts
+			-- a marquee scoped to that frame's children (Figma behavior).
+			if not ctrlHeld() and not isDouble and target == store.context and target ~= store.document.id then
+				local scope = store:getNode(store.context)
+				self:_beginMarquee(pos, shiftHeld(), input, scope)
+				return
 			end
 
 			if shiftHeld() then

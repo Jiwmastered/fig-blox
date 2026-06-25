@@ -53,6 +53,7 @@ function Theme.palette()
 		accent = c(Color.DialogMainButton),
 		accentText = c(Color.DialogMainButtonText),
 		link = c(Color.LinkText),
+		danger = c(Color.ErrorText),
 
 		scrollbar = c(Color.ScrollBar),
 	}

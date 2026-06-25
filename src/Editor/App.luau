@@ -224,7 +224,7 @@ function App:_build()
 	Drag.setLayer(dragLayer)
 
 	-- Panels
-	Toolbar.new(toolbarContainer, self.store, self:_actions())
+	self.toolbar = Toolbar.new(toolbarContainer, self.store, self:_actions())
 	self.layers = LayersPanel.new(left, self.store)
 	self.canvas = Canvas.new(center, self.store)
 	self.properties = PropertiesPanel.new(rightPanel, self.store)
@@ -246,8 +246,10 @@ function App:_bindShortcuts(widget)
 		return p and p.id
 	end
 
-	-- Insert shortcuts: key -> node kind.
-	local insertKeys = {
+	-- Tool shortcuts: key -> tool (a NodeTypes kind arms draw-to-create).
+	local toolKeys = {
+		[K.V] = "move",
+		[K.H] = "hand",
 		[K.R] = "Frame",
 		[K.F] = "Frame",
 		[K.O] = "Ellipse",
@@ -272,8 +274,18 @@ function App:_bindShortcuts(widget)
 				store:redo()
 			elseif key == K.D then
 				store:duplicateSelection()
+			elseif key == K.C then
+				store:copySelection()
+			elseif key == K.X then
+				store:cutSelection()
+			elseif key == K.V then
+				store:paste(shift()) -- Ctrl+Shift+V = paste in place
 			elseif key == K.G then
-				store:groupSelection()
+				if shift() then
+					store:ungroupSelection()
+				else
+					store:groupSelection()
+				end
 			elseif key == K.A then
 				store:selectAll()
 			elseif key == K.RightBracket then
@@ -299,7 +311,19 @@ function App:_bindShortcuts(widget)
 		if key == K.Delete or key == K.Backspace then
 			store:deleteSelection()
 		elseif key == K.Escape then
-			store:clearSelection()
+			if store:primary() then
+				store:selectParent() -- step out one level (clears at top level)
+			else
+				store:clearSelection()
+			end
+		elseif key == K.Return or key == K.KeypadEnter then
+			if shift() then
+				store:selectParent()
+			else
+				store:drillSelection()
+			end
+		elseif key == K.Tab then
+			store:selectSibling(shift() and -1 or 1)
 		elseif key == K.Up then
 			store:nudgeSelection(0, shift() and -10 or -1)
 		elseif key == K.Down then
@@ -312,8 +336,8 @@ function App:_bindShortcuts(widget)
 			if self.canvas then self.canvas:fitView() end
 		elseif shift() and key == K.Zero then
 			if self.canvas then self.canvas:setZoom(1) end
-		elseif insertKeys[key] then
-			store:insertNode(insertKeys[key])
+		elseif toolKeys[key] then
+			store:setTool(toolKeys[key])
 		end
 	end)
 end
@@ -321,6 +345,9 @@ end
 function App:_rebuild()
 	-- Theme changed: tear down the view (store/document untouched) and rebuild.
 	Widgets.closePopups()
+	if self.toolbar then
+		self.toolbar:destroy()
+	end
 	if self.canvas then
 		self.canvas:destroy()
 	end
@@ -347,6 +374,9 @@ function App:destroy()
 	end
 	if self._saveSub then
 		self._saveSub:Disconnect()
+	end
+	if self.toolbar then
+		self.toolbar:destroy()
 	end
 	if self.root then
 		self.root:Destroy()
