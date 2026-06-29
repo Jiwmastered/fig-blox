@@ -6,8 +6,12 @@
 -- the toolbar button and dockable widget, then boots the editor App lazily the
 -- first time the widget is shown.
 
+-- VERSION TEST
+
 local Store = require(script.Core.Store)
-local App = require(script.Editor.App)
+-- App is required lazily (in ensureApp) so an error anywhere in the editor module
+-- tree can't abort this script before the toolbar button is created — the icon
+-- always appears, and any editor error surfaces when you open the widget instead.
 
 local toolbar = plugin:CreateToolbar("FigBlox")
 local button = toolbar:CreateButton(
@@ -37,6 +41,7 @@ local app: any = nil
 
 local function ensureApp()
 	if not app then
+		local App = require(script.Editor.App)
 		app = App.new(widget, store, plugin)
 	end
 end

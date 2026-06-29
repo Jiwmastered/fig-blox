@@ -17,11 +17,13 @@ export type Node = {
 	canvasSize: Vector2?, -- only on the root node
 }
 
--- A new, empty document: a Screen root sized to a reference resolution.
+-- A new, empty document: a Screen root sized to a reference resolution. `guiType`
+-- is the container it exports to (ScreenGui / SurfaceGui / BillboardGui).
 function Document.new(): Node
 	local root = NodeTypes.create("Screen") :: any
 	root.name = "Screen"
 	root.canvasSize = Vector2.new(1280, 720)
+	root.guiType = "ScreenGui"
 	return root
 end
 
@@ -244,6 +246,86 @@ function Document.flatten(root: Node, opts): { { node: Node, parent: Node?, dept
 	end
 	rec(root, nil, 0)
 	return out
+end
+
+-- Design-pixel geometry ---------------------------------------------------
+-- "Design px" is the layout in the artboard's own coordinate space (canvasSize
+-- at the root), independent of zoom and of the live rendered instances. Computed
+-- purely from the tree so both the inspector and Store can use it (e.g. to show
+-- Figma-style top-left X/Y and to apply constraints with correct margins).
+
+local function canvasOf(root: Node): Vector2
+	return root.canvasSize or Vector2.new(1280, 720)
+end
+
+-- The node's size in design px (parent size * Size.Scale + Size.Offset down the chain).
+function Document.designSize(root: Node, id: string): Vector2
+	local path = Document.pathTo(root, id)
+	local size = canvasOf(root)
+	if not path then
+		return size
+	end
+	for i = 2, #path do -- skip root (its design size is the canvas)
+		local s = path[i].props.Size or UDim2.new()
+		size = Vector2.new(size.X * s.X.Scale + s.X.Offset, size.Y * s.Y.Scale + s.Y.Offset)
+	end
+	return size
+end
+
+-- The design-px size of a node's parent (the canvas for top-level nodes).
+function Document.parentDesignSize(root: Node, id: string): Vector2
+	local _, parent = Document.find(root, id)
+	if not parent or parent == root then
+		return canvasOf(root)
+	end
+	return Document.designSize(root, parent.id)
+end
+
+-- The node's top-left corner within its parent, in design px (accounts for the
+-- AnchorPoint — Position is the anchor's location, the top-left is offset back).
+function Document.designTopLeft(root: Node, id: string): Vector2
+	local node = Document.find(root, id)
+	if not node then
+		return Vector2.new(0, 0)
+	end
+	local pd = Document.parentDesignSize(root, id)
+	local ds = Document.designSize(root, id)
+	local pos = node.props.Position or UDim2.new()
+	local anc = node.props.AnchorPoint or Vector2.new(0, 0)
+	return Vector2.new(
+		(pd.X * pos.X.Scale + pos.X.Offset) - anc.X * ds.X,
+		(pd.Y * pos.Y.Scale + pos.Y.Offset) - anc.Y * ds.Y
+	)
+end
+
+-- Bake the whole tree to pixel offsets: every node keeps its current on-canvas
+-- position/size but expressed as pure Offset (Scale 0, AnchorPoint unchanged). Used
+-- to convert an imported scale-based document to the editor's offset-primary system.
+-- Rects are measured from the original tree first, then written, so the conversion
+-- is self-consistent.
+function Document.bakeToOffset(root: Node)
+	local rects = {}
+	Document.walk(root, function(node)
+		if node == root then
+			return
+		end
+		local pd = Document.parentDesignSize(root, node.id)
+		local ds = Document.designSize(root, node.id)
+		local pos = node.props.Position or UDim2.new()
+		rects[node.id] = {
+			w = ds.X,
+			h = ds.Y,
+			ax = pd.X * pos.X.Scale + pos.X.Offset, -- anchored position
+			ay = pd.Y * pos.Y.Scale + pos.Y.Offset,
+		}
+	end)
+	for id, r in pairs(rects) do
+		local node = Document.find(root, id)
+		if node then
+			node.props.Size = UDim2.fromOffset(math.floor(r.w + 0.5), math.floor(r.h + 0.5))
+			node.props.Position = UDim2.fromOffset(math.floor(r.ax + 0.5), math.floor(r.ay + 0.5))
+		end
+	end
 end
 
 -- True if `maybeAncestor` is the same as, or an ancestor of, the node `id`.

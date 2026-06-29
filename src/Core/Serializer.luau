@@ -35,12 +35,22 @@ local function buildInstance(node, parent: Instance)
 	return inst
 end
 
--- Build a ScreenGui (from the Screen root) ready to parent into StarterGui.
+-- Build the document's container (ScreenGui / SurfaceGui / BillboardGui) from the
+-- root, ready to parent into StarterGui (or onto a part). Root props are applied
+-- through pcall, so only the ones valid for that container class stick.
 function Serializer.toInstances(root): Instance
-	local screen = Instance.new("ScreenGui")
+	local guiType = root.guiType or "ScreenGui"
+	local screen = Instance.new(guiType)
 	screen.Name = root.name ~= "" and root.name or "FigBloxUI"
-	screen.ResetOnSpawn = false
-	screen.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	pcall(function()
+		(screen :: any).ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	end)
+	applyProps(screen, root.props)
+	if guiType == "SurfaceGui" and root.canvasSize then
+		pcall(function()
+			(screen :: any).CanvasSize = root.canvasSize
+		end)
+	end
 	for index, child in ipairs(root.children) do
 		local inst = buildInstance(child, screen)
 		if inst:IsA("GuiObject") then
@@ -96,7 +106,16 @@ function Serializer.fromInstance(instance: Instance)
 	root.name = instance.Name
 
 	if instance:IsA("LayerCollector") then
-		-- ScreenGui / BillboardGui / SurfaceGui: import its children.
+		-- ScreenGui / BillboardGui / SurfaceGui: import its children + remember the type.
+		root.guiType = instance.ClassName
+		if instance:IsA("SurfaceGui") then
+			local ok, cs = pcall(function()
+				return (instance :: any).CanvasSize
+			end)
+			if ok and typeof(cs) == "Vector2" and cs.X > 0 and cs.Y > 0 then
+				root.canvasSize = cs
+			end
+		end
 		for _, child in ipairs(instance:GetChildren()) do
 			local node = buildNode(child)
 			if node then
@@ -206,11 +225,15 @@ local function encodeNode(node): any
 		className = node.className,
 		name = node.name,
 		locked = node.locked or false,
+		isGroup = node.isGroup or nil,
 		props = props,
 		children = children,
 	}
 	if node.canvasSize then
 		out.canvasSize = { node.canvasSize.X, node.canvasSize.Y }
+	end
+	if node.guiType then
+		out.guiType = node.guiType
 	end
 	return out
 end
@@ -233,11 +256,15 @@ local function decodeNode(data): any
 		className = data.className,
 		name = data.name or data.kind,
 		locked = data.locked or false,
+		isGroup = data.isGroup or nil,
 		props = props,
 		children = children,
 	}
 	if data.canvasSize then
 		node.canvasSize = Vector2.new(data.canvasSize[1], data.canvasSize[2])
+	end
+	if data.guiType then
+		node.guiType = data.guiType
 	end
 	return node
 end

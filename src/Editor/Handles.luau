@@ -68,9 +68,35 @@ local function outline(parent, posX, posY, sizeX, sizeY, color, thickness, zInde
 	})
 end
 
+-- An outline centered at (cx,cy) and rotated `rot` degrees. AbsolutePosition/Size
+-- report the *un-rotated* rect, so a centered frame with Rotation applied lines up
+-- exactly with how the element renders. (rot = 0 ⇒ same as outline().)
+local function outlineCentered(parent, cx, cy, w, h, rot, color, thickness, zIndex)
+	return Create("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromOffset(cx, cy),
+		Size = UDim2.fromOffset(w, h),
+		Rotation = rot or 0,
+		BackgroundTransparency = 1,
+		Active = false,
+		ZIndex = zIndex or 20,
+		Parent = parent,
+		Children = { Widgets.stroke(color, thickness or 1.5) },
+	})
+end
+
+-- Rotate a local point (lx,ly) by `rot` degrees and offset from a center.
+local function rotateAbout(cx, cy, lx, ly, rot)
+	local r = math.rad(rot)
+	local c, s = math.cos(r), math.sin(r)
+	return cx + lx * c - ly * s, cy + lx * s + ly * c
+end
+
 -- Convert a desired widget-space absolute rect into the node's Position/Size,
--- keeping existing offsets and anchor.
-function Handles:_applyRect(node, parentInst: Instance, absX, absY, absW, absH)
+-- keeping existing offsets and anchor. When `live`, writes quietly and pushes the
+-- transform straight to the rendered instance (no document emit) so a resize
+-- gesture doesn't reconcile the whole tree every frame.
+function Handles:_applyRect(node, parentInst: Instance, absX, absY, absW, absH, live)
 	local zoom = self.store.view.zoom
 	local pPos = parentInst.AbsolutePosition
 	local pSize = parentInst.AbsoluteSize
@@ -81,26 +107,35 @@ function Handles:_applyRect(node, parentInst: Instance, absX, absY, absW, absH)
 	local curSize = node.props.Size or UDim2.new()
 	local anchor = node.props.AnchorPoint or Vector2.new(0, 0)
 
-	local sizeOffX = curSize.X.Offset * zoom
-	local sizeOffY = curSize.Y.Offset * zoom
-	local posOffX = curPos.X.Offset * zoom
-	local posOffY = curPos.Y.Offset * zoom
+	-- Offset-primary: keep whatever Scale a constraint set (0 by default, 1 for a
+	-- Right/stretch pin, etc.) and put the change into the Offset, so resizing /
+	-- drawing / reparenting never reintroduces scale and breaks a constraint.
+	local sizeOffX = (absW - curSize.X.Scale * px) / zoom
+	local sizeOffY = (absH - curSize.Y.Scale * py) / zoom
+	local posOffX = (absX - pPos.X - curPos.X.Scale * px + anchor.X * absW) / zoom
+	local posOffY = (absY - pPos.Y - curPos.Y.Scale * py + anchor.Y * absH) / zoom
 
-	local sizeScaleX = (absW - sizeOffX) / px
-	local sizeScaleY = (absH - sizeOffY) / py
-	local posScaleX = (absX - pPos.X - posOffX + anchor.X * absW) / px
-	local posScaleY = (absY - pPos.Y - posOffY + anchor.Y * absH) / py
-
-	self.store:setProp(node.id, "Size",
-		UDim2.new(Util.round(sizeScaleX, 4), curSize.X.Offset, Util.round(sizeScaleY, 4), curSize.Y.Offset))
-	self.store:setProp(node.id, "Position",
-		UDim2.new(Util.round(posScaleX, 4), curPos.X.Offset, Util.round(posScaleY, 4), curPos.Y.Offset))
+	local sizeUDim = UDim2.new(curSize.X.Scale, Util.round(sizeOffX), curSize.Y.Scale, Util.round(sizeOffY))
+	local posUDim = UDim2.new(curPos.X.Scale, Util.round(posOffX), curPos.Y.Scale, Util.round(posOffY))
+	if live then
+		node.props.Size = sizeUDim
+		node.props.Position = posUDim
+		self.renderer:applyTransform(node)
+	else
+		self.store:setProp(node.id, "Size", sizeUDim)
+		self.store:setProp(node.id, "Position", posUDim)
+	end
 end
 
-function Handles:_buildResizeHandles(node, inst: Instance, vpAbs: Vector2, pal)
+-- Build the 8 resize handles and wire their drag behavior. Returns a list of
+-- { frame, spec } so the caller's reposition closure can place them each frame
+-- (positions track the live instance rect; no rebuild during a drag).
+function Handles:_buildResizeHandles(node, inst: Instance, pal)
+	local gi = inst :: GuiObject
 	local _, parent = Document.find(self.store.document, node.id)
 	local parentInst = parent and self.renderer:getInstance(parent.id) or self.renderer.artboard
 	local hs = Theme.metrics.handleSize
+	local handles = {}
 
 	for _, spec in ipairs(SPECS) do
 		local handle = Create("TextButton", {
@@ -113,37 +148,44 @@ function Handles:_buildResizeHandles(node, inst: Instance, vpAbs: Vector2, pal)
 			Parent = self.layer,
 			Children = { Widgets.corner(2), Widgets.stroke(pal.accent, 1.5) },
 		})
-
-		local function reposition()
-			local rectPos = inst.AbsolutePosition - vpAbs
-			local rectSize = inst.AbsoluteSize
-			handle.Position = UDim2.fromOffset(
-				rectPos.X + spec.a.X * rectSize.X,
-				rectPos.Y + spec.a.Y * rectSize.Y
-			)
-		end
-		reposition()
+		table.insert(handles, { frame = handle, spec = spec })
 
 		handle.InputBegan:Connect(function(input)
 			if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
 				return
 			end
 			local startMouse = Vector2.new(input.Position.X, input.Position.Y)
-			local startX = inst.AbsolutePosition.X
-			local startY = inst.AbsolutePosition.Y
-			local startW = inst.AbsoluteSize.X
-			local startH = inst.AbsoluteSize.Y
+			local startX = gi.AbsolutePosition.X
+			local startY = gi.AbsolutePosition.Y
+			local startW = gi.AbsoluteSize.X
+			local startH = gi.AbsoluteSize.Y
 			local recorded = false
+			local rot = node.props.Rotation or 0
+			local rad = math.rad(rot)
+			local cosT, sinT = math.cos(rad), math.sin(rad)
 
 			Drag.begin(input, function(pos)
-				local dx = pos.X - startMouse.X
-				local dy = pos.Y - startMouse.Y
+				-- Project the screen drag into the element's local axes so a rotated
+				-- element resizes along its own edges (no-op when rot = 0).
+				local sdx = pos.X - startMouse.X
+				local sdy = pos.Y - startMouse.Y
+				local dx = sdx * cosT + sdy * sinT
+				local dy = -sdx * sinT + sdy * cosT
 				if dx == 0 and dy == 0 then
 					return
 				end
 				if not recorded then
 					self.store:record()
 					recorded = true
+					-- Figma: dragging a handle turns a Hug/Fill axis Fixed so the explicit
+					-- drag size doesn't fight AutomaticSize / flex. Clear the dragged axes.
+					local clearX = (spec.l or spec.r) == true
+					local clearY = (spec.t or spec.b) == true
+					local zoom = math.max(0.001, self.store.view.zoom)
+					self.store:setAxesFixedQuiet(node.id, clearX, clearY, Vector2.new(startW / zoom, startH / zoom))
+					if clearX or clearY then
+						gi.AutomaticSize = node.props.AutomaticSize or Enum.AutomaticSize.None
+					end
 				end
 				local nx, ny, nw, nh = startX, startY, startW, startH
 				if spec.l then
@@ -193,10 +235,10 @@ function Handles:_buildResizeHandles(node, inst: Instance, vpAbs: Vector2, pal)
 					ny = cy - nh / 2
 				end
 
-				-- Snap the moving edges to siblings / parent (off while modifying ratio
-				-- or resizing from center, so the snap doesn't fight the modifier).
+				-- Snap the moving edges to siblings / parent (off while modifying ratio,
+				-- resizing from center, or rotated — those don't map to screen axes).
 				local guides = {}
-				if self.canvas and not altHeld() and not shiftHeld() then
+				if self.canvas and not altHeld() and not shiftHeld() and rot == 0 then
 					local refs = self.canvas:_collectRefs(node)
 					if spec.l then
 						local s, g = Snap.edge(nx, refs, "x", ny, ny + nh)
@@ -224,24 +266,29 @@ function Handles:_buildResizeHandles(node, inst: Instance, vpAbs: Vector2, pal)
 				if nh < 2 then
 					nh = 2
 				end
-				self:_applyRect(node, parentInst, nx, ny, nw, nh)
+				self:_applyRect(node, parentInst, nx, ny, nw, nh, true)
 				if self.canvas then
 					self.canvas:drawGuides(guides)
 				end
-				self:update()
+				self:reposition()
 			end, function()
 				if self.canvas then
 					self.canvas:drawGuides({})
 				end
+				self.store:flush() -- refresh panels after the quiet resize
 			end)
 		end)
 	end
+	return handles
 end
 
 -- Scale every selected node's rect by the same factor the group box is being
 -- resized by (Figma multi-select transform). `items` carries each node's start
 -- rect + parent instance; `b` is the group box at drag start.
-function Handles:_buildGroupResizeHandles(sel, box, vpAbs, pal)
+-- Returns a list of { frame, spec } for the group AABB; the caller's reposition
+-- closure positions them each frame from the live union rect.
+function Handles:_buildGroupResizeHandles(sel, pal)
+	local groupHandles = {}
 	for _, spec in ipairs(SPECS) do
 		local handle = Create("TextButton", {
 			Text = "",
@@ -249,11 +296,11 @@ function Handles:_buildGroupResizeHandles(sel, box, vpAbs, pal)
 			BackgroundColor3 = Color3.new(1, 1, 1),
 			AnchorPoint = Vector2.new(0.5, 0.5),
 			Size = UDim2.fromOffset(Theme.metrics.handleSize, Theme.metrics.handleSize),
-			Position = UDim2.fromOffset(box.x - vpAbs.X + spec.a.X * box.w, box.y - vpAbs.Y + spec.a.Y * box.h),
 			ZIndex = 22,
 			Parent = self.layer,
 			Children = { Widgets.corner(2), Widgets.stroke(pal.accent, 1.5) },
 		})
+		table.insert(groupHandles, { frame = handle, spec = spec })
 
 		handle.InputBegan:Connect(function(input)
 			if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
@@ -303,26 +350,26 @@ function Handles:_buildGroupResizeHandles(sel, box, vpAbs, pal)
 				nh = math.max(2, nh)
 				local sx, sy = nw / b.w, nh / b.h
 				for _, it in ipairs(items) do
-					self:_applyRect(it.node, it.parentInst, nx + (it.x - b.x) * sx, ny + (it.y - b.y) * sy, it.w * sx, it.h * sy)
+					self:_applyRect(it.node, it.parentInst, nx + (it.x - b.x) * sx, ny + (it.y - b.y) * sy, it.w * sx, it.h * sy, true)
 				end
-				self:update()
+				self:reposition()
+			end, function()
+				self.store:flush() -- refresh panels after the quiet group resize
 			end)
 		end)
 	end
+	return groupHandles
 end
 
 -- A round handle above the selection that rotates the node about its center.
 -- Shift snaps to 15°. (Resize of rotated nodes stays AABB-based for now.)
-function Handles:_buildRotateHandle(node, inst: Instance, vpAbs: Vector2, pal)
+function Handles:_buildRotateHandle(node, inst: Instance, pal)
 	local gi = inst :: GuiObject
-	local cx = gi.AbsolutePosition.X - vpAbs.X + gi.AbsoluteSize.X / 2
-	local topY = gi.AbsolutePosition.Y - vpAbs.Y - 18
 	local handle = Create("TextButton", {
 		Text = "",
 		AutoButtonColor = false,
 		BackgroundColor3 = pal.accent,
 		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromOffset(cx, topY),
 		Size = UDim2.fromOffset(Theme.metrics.handleSize, Theme.metrics.handleSize),
 		ZIndex = 22,
 		Parent = self.layer,
@@ -348,21 +395,72 @@ function Handles:_buildRotateHandle(node, inst: Instance, vpAbs: Vector2, pal)
 			if shiftHeld() then
 				deg = math.floor(deg / 15 + 0.5) * 15
 			end
-			self.store:setProp(node.id, "Rotation", deg)
-			self:update()
+			node.props.Rotation = deg
+			self.renderer:applyTransform(node)
+			self:reposition()
+		end, function()
+			self.store:flush() -- refresh panels after the quiet rotate
 		end)
 	end)
+	return handle
+end
+
+-- A small diamond inset from the top-left corner that drags the UICorner radius.
+-- Updates the rendered UICorner directly during the drag (no per-frame re-render).
+function Handles:_buildCornerHandle(node, inst: Instance, cornerMod)
+	local gi = inst :: GuiObject
+	local pal = Theme.palette()
+	local handle = Create("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		BackgroundColor3 = pal.accent,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Size = UDim2.fromOffset(8, 8),
+		Rotation = 45,
+		ZIndex = 23,
+		Parent = self.layer,
+		Children = { Widgets.corner(1), Widgets.stroke(Color3.new(1, 1, 1), 1.5) },
+	})
+	handle.InputBegan:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+			return
+		end
+		local store = self.store
+		local zoom = math.max(0.001, store.view.zoom)
+		local corner = gi.AbsolutePosition -- top-left (un-rotated)
+		local maxR = math.min(gi.AbsoluteSize.X, gi.AbsoluteSize.Y) / (2 * zoom)
+		local cornerInst = self.renderer:getInstance(cornerMod.id)
+		local recorded = false
+		Drag.begin(input, function(pos)
+			if not recorded then
+				store:record()
+				recorded = true
+			end
+			local dx = (pos.X - corner.X) / zoom
+			local dy = (pos.Y - corner.Y) / zoom
+			local radius = math.clamp((dx + dy) / 2, 0, maxR)
+			local ud = UDim.new(0, math.floor(radius + 0.5))
+			cornerMod.props.CornerRadius = ud
+			if cornerInst then
+				(cornerInst :: any).CornerRadius = ud
+			end
+			self:reposition()
+		end, function()
+			store:flush()
+		end)
+	end)
+	return handle
 end
 
 function Handles:update()
 	self.layer:ClearAllChildren()
+	self._repos = nil -- the old closure references now-destroyed frames
 	local store = self.store
 	local sel = store:getSelectedNodes()
 	if #sel == 0 then
 		return
 	end
 	local pal = Theme.palette()
-	local vpAbs = self.viewport.AbsolutePosition
 
 	-- Gather visible rects; bail if none rendered yet.
 	local rects = {}
@@ -383,20 +481,93 @@ function Handles:update()
 	if #sel == 1 then
 		local entry = rects[sel[1].id]
 		if entry then
-			outline(self.layer, entry.r.x - vpAbs.X, entry.r.y - vpAbs.Y, entry.r.w, entry.r.h, pal.accent, 1.5, 21)
-			self:_buildResizeHandles(entry.node, entry.inst, vpAbs, pal)
-			self:_buildRotateHandle(entry.node, entry.inst, vpAbs, pal)
+			local node, gi = entry.node, entry.inst :: GuiObject
+			local outlineFrame = outlineCentered(self.layer, 0, 0, 1, 1, 0, pal.accent, 1.5, 21)
+			local handles = self:_buildResizeHandles(node, gi, pal)
+			local rotateHandle = self:_buildRotateHandle(node, gi, pal)
+			-- Corner-radius handle, only when the node already has a UICorner (the
+			-- inspector's corner field creates it). Dragging it adjusts the radius.
+			local cornerMod
+			for _, c in ipairs(node.children) do
+				if c.className == "UICorner" then
+					cornerMod = c
+					break
+				end
+			end
+			local cornerHandle = cornerMod and self:_buildCornerHandle(node, gi, cornerMod) or nil
+			-- Reposition everything from the live instance rect + rotation each frame
+			-- (no destroy/rebuild during a drag — the source of the old lag).
+			self._repos = function()
+				local vp = self.viewport.AbsolutePosition
+				local rp = gi.AbsolutePosition - vp
+				local sz = gi.AbsoluteSize
+				local cx, cy = rp.X + sz.X / 2, rp.Y + sz.Y / 2
+				local rot = node.props.Rotation or 0
+				outlineFrame.Position = UDim2.fromOffset(cx, cy)
+				outlineFrame.Size = UDim2.fromOffset(sz.X, sz.Y)
+				outlineFrame.Rotation = rot
+				for _, h in ipairs(handles) do
+					local hx, hy = rotateAbout(cx, cy, (h.spec.a.X - 0.5) * sz.X, (h.spec.a.Y - 0.5) * sz.Y, rot)
+					h.frame.Position = UDim2.fromOffset(hx, hy)
+					h.frame.Rotation = rot
+				end
+				local rhx, rhy = rotateAbout(cx, cy, 0, -(sz.Y / 2 + 18), rot)
+				rotateHandle.Position = UDim2.fromOffset(rhx, rhy)
+				if cornerHandle and cornerMod then
+					local r = cornerMod.props.CornerRadius
+					local radPx = (typeof(r) == "UDim" and r.Offset or 0) * self.store.view.zoom
+					radPx = math.clamp(radPx, 0, math.min(sz.X, sz.Y) / 2)
+					-- Keep the diamond a touch inboard of the corner resize handle even at
+					-- radius 0, so the two don't sit on top of each other (start ~14px in).
+					local inset = math.max(radPx, 14)
+					inset = math.min(inset, math.min(sz.X, sz.Y) / 2)
+					local chx, chy = rotateAbout(cx, cy, -sz.X / 2 + inset, -sz.Y / 2 + inset, rot)
+					cornerHandle.Position = UDim2.fromOffset(chx, chy)
+					cornerHandle.Rotation = rot + 45
+				end
+			end
+			self._repos()
 		end
 		return
 	end
 
 	-- Multi-select: thin per-node outlines + one group box with handles.
+	local perNode = {}
 	for _, entry in pairs(rects) do
-		outline(self.layer, entry.r.x - vpAbs.X, entry.r.y - vpAbs.Y, entry.r.w, entry.r.h, pal.accent, 1, 21)
+		local f = outline(self.layer, 0, 0, 1, 1, pal.accent, 1, 21)
+		table.insert(perNode, { frame = f, inst = entry.inst :: GuiObject })
 	end
-	local box = { x = minX, y = minY, w = maxX - minX, h = maxY - minY }
-	outline(self.layer, box.x - vpAbs.X, box.y - vpAbs.Y, box.w, box.h, pal.accent, 1.5, 21)
-	self:_buildGroupResizeHandles(sel, box, vpAbs, pal)
+	local boxFrame = outline(self.layer, 0, 0, 1, 1, pal.accent, 1.5, 21)
+	local groupHandles = self:_buildGroupResizeHandles(sel, pal)
+	self._repos = function()
+		local vp = self.viewport.AbsolutePosition
+		local mnX, mnY, mxX, mxY = math.huge, math.huge, -math.huge, -math.huge
+		for _, pn in ipairs(perNode) do
+			local ap, asz = pn.inst.AbsolutePosition, pn.inst.AbsoluteSize
+			pn.frame.Position = UDim2.fromOffset(ap.X - vp.X, ap.Y - vp.Y)
+			pn.frame.Size = UDim2.fromOffset(asz.X, asz.Y)
+			mnX, mnY = math.min(mnX, ap.X), math.min(mnY, ap.Y)
+			mxX, mxY = math.max(mxX, ap.X + asz.X), math.max(mxY, ap.Y + asz.Y)
+		end
+		local bw, bh = mxX - mnX, mxY - mnY
+		boxFrame.Position = UDim2.fromOffset(mnX - vp.X, mnY - vp.Y)
+		boxFrame.Size = UDim2.fromOffset(bw, bh)
+		for _, h in ipairs(groupHandles) do
+			h.frame.Position = UDim2.fromOffset(mnX - vp.X + h.spec.a.X * bw, mnY - vp.Y + h.spec.a.Y * bh)
+		end
+	end
+	self._repos()
+end
+
+-- Move the existing outline + handles to track the live instance rects, without
+-- destroying and rebuilding them (cheap; called every frame during a drag).
+-- Falls back to a full rebuild if no layout closure exists yet.
+function Handles:reposition()
+	if self._repos then
+		self._repos()
+	else
+		self:update()
+	end
 end
 
 return Handles

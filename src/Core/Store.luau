@@ -12,9 +12,22 @@ local Signal = require(script.Parent.Signal)
 local History = require(script.Parent.History)
 local Document = require(script.Parent.Document)
 local NodeTypes = require(script.Parent.NodeTypes)
+local Util = require(script.Parent.Util)
 
 local Store = {}
 Store.__index = Store
+
+-- "Copy properties" carries appearance/style only (never layout/transform/name).
+-- Pasting applies just the props the target kind actually supports (its defaults),
+-- mirroring Figma's "apply any properties supported by that layer".
+local STYLE_PROPS = {
+	BackgroundColor3 = true, BackgroundTransparency = true, BorderSizePixel = true, BorderColor3 = true,
+	TextColor3 = true, TextSize = true, FontFace = true, TextXAlignment = true, TextYAlignment = true,
+	TextWrapped = true, TextScaled = true, RichText = true, TextTransparency = true,
+	ImageColor3 = true, ImageTransparency = true, ScaleType = true,
+}
+-- Appearance modifiers copied with the properties (corner / stroke / gradient).
+local STYLE_MODIFIERS = { UICorner = true, UIStroke = true, UIGradient = true }
 
 function Store.new()
 	local self = setmetatable({}, Store)
@@ -30,6 +43,7 @@ function Store.new()
 	self.history = History.new()
 	self.changed = Signal.new()
 	self._clipboard = nil :: { any }? -- copied node subtrees (in-session)
+	self._measured = {} :: { [string]: Vector2 } -- live rendered size (design px), for AutomaticSize/Hug
 	self.expanded[self.document.id] = true
 	return self
 end
@@ -190,9 +204,11 @@ function Store:syncContextTo(id: string?)
 	self.context = (parent and parent.id) or self.document.id
 end
 
--- Given the deepest node under the cursor, return the id a click should select and
--- update the context. `opts.double` drills one level deeper than the current
--- selection; a plain click resolves to the direct child of the current context.
+-- Selection model: only **groups** (node.isGroup) are selection boundaries —
+-- clicking selects the shallowest un-entered group above the hit; double-click
+-- enters that group (context = it) so the next click goes deeper. Plain frames are
+-- transparent: with no un-entered group on the path, a click selects the deepest
+-- object directly under the cursor (Roblox has no real "group", so this is ours).
 function Store:resolveClick(deepestId: string, opts): string
 	opts = opts or {}
 	local root = self.document
@@ -211,44 +227,58 @@ function Store:resolveClick(deepestId: string, opts): string
 		end
 		return nil
 	end
-
-	if opts.double then
-		-- Drill one level below the current primary (or context) toward the hit.
-		local primary = self:primary()
-		local baseIdx = indexOf(primary and primary.id) or indexOf(self.context) or 1
-		local targetIdx = math.min(baseIdx + 1, #path)
-		self.context = (path[targetIdx - 1] and path[targetIdx - 1].id) or root.id
-		return path[targetIdx].id
+	-- The first group strictly below `startIdx`, or nil if none.
+	local function groupBelow(startIdx: number): number?
+		for i = startIdx + 1, #path do
+			if path[i].isGroup then
+				return i
+			end
+		end
+		return nil
 	end
 
-	-- Plain click: select the direct child of the current context on the path. If
-	-- the hit lies outside the current context, exit back to the root scope.
+	-- If the context isn't on this path (clicked outside the entered group), reset.
 	local ctxIdx = indexOf(self.context)
 	if not ctxIdx then
 		self.context = root.id
 		ctxIdx = 1
 	end
-	local targetIdx = math.min(ctxIdx + 1, #path)
-	return path[targetIdx].id
+
+	if opts.double then
+		-- Enter the next group down, then resolve below it.
+		local gIdx = groupBelow(ctxIdx)
+		if gIdx then
+			self.context = path[gIdx].id
+			ctxIdx = gIdx
+		end
+	end
+
+	local gIdx = groupBelow(ctxIdx)
+	if gIdx then
+		return path[gIdx].id
+	end
+	return deepestId
 end
 
--- Read-only version of a plain-click resolution, for hover previews (does not
--- touch the context).
+-- Read-only version (for hover): same group-boundary logic, no context mutation.
 function Store:peekClick(deepestId: string): string
-	local path = Document.pathTo(self.document, deepestId)
+	local root = self.document
+	local path = Document.pathTo(root, deepestId)
 	if not path or #path == 0 then
 		return deepestId
 	end
-	local ctxIdx
+	local ctxIdx = 1
 	for i, n in ipairs(path) do
 		if n.id == self.context then
 			ctxIdx = i
 		end
 	end
-	if not ctxIdx then
-		ctxIdx = 1
+	for i = ctxIdx + 1, #path do
+		if path[i].isGroup then
+			return path[i].id
+		end
 	end
-	return path[math.min(ctxIdx + 1, #path)].id
+	return deepestId
 end
 
 -- Keyboard navigation (Figma: Enter drills in, Esc/Shift+Enter steps out, Tab
@@ -432,7 +462,6 @@ function Store:duplicateSelection()
 		local node, parent, index = Document.find(self.document, id)
 		if node and parent and index then
 			local copy = Document.cloneFresh(node)
-			copy.name = node.name .. " copy"
 			Document.insert(parent, copy, index + 1)
 			table.insert(newIds, copy.id)
 		end
@@ -493,6 +522,64 @@ function Store:paste(inPlace: boolean?)
 	self:_emit("selection")
 end
 
+-- Copy/paste PROPERTIES (Figma's Ctrl+Alt+C / Ctrl+Alt+V): grabs the primary's
+-- appearance (style props + corner/stroke/gradient modifiers), separate from the
+-- node clipboard used by Ctrl+C/V.
+function Store:copyProperties()
+	local node = self:primary()
+	if not node then
+		return
+	end
+	local props = {}
+	for k, v in pairs(node.props) do
+		if STYLE_PROPS[k] then
+			props[k] = v
+		end
+	end
+	local mods = {}
+	for _, c in ipairs(node.children) do
+		if STYLE_MODIFIERS[c.className] then
+			table.insert(mods, Document.clone(c))
+		end
+	end
+	self._propClipboard = { props = props, mods = mods }
+end
+
+function Store:hasPropertyClipboard(): boolean
+	return self._propClipboard ~= nil
+end
+
+-- Apply copied properties to every selected node, keeping only the props that node's
+-- kind supports, and replacing its appearance modifiers with the copied ones.
+function Store:pasteProperties()
+	local clip = self._propClipboard
+	if not clip or #self.selection == 0 then
+		return
+	end
+	self:record()
+	for _, id in ipairs(self.selection) do
+		local node = self:getNode(id)
+		if node then
+			local def = NodeTypes.get(node.kind)
+			local defaults = def and def.defaults() or {}
+			for k, v in pairs(clip.props) do
+				if defaults[k] ~= nil or node.props[k] ~= nil then
+					node.props[k] = v
+				end
+			end
+			for i = #node.children, 1, -1 do
+				if STYLE_MODIFIERS[node.children[i].className] then
+					table.remove(node.children, i)
+				end
+			end
+			for _, m in ipairs(clip.mods) do
+				table.insert(node.children, Document.cloneFresh(m))
+			end
+		end
+	end
+	self:_emit("document")
+end
+
 -- Clone the selection as in-place siblings (no name suffix, no offset) and select
 -- the copies. Records one undo point. Used by Alt-drag duplicate on the canvas.
 function Store:duplicateInPlace()
@@ -550,6 +637,7 @@ function Store:groupSelection()
 	end
 	local group = Document.createNode("Frame")
 	group.name = "Group"
+	group.isGroup = true -- a selection boundary: click selects it, double-click drills in
 	group.props.BackgroundTransparency = 1
 	group.props.Position = UDim2.fromScale(0, 0)
 	group.props.Size = UDim2.fromScale(1, 1)
@@ -918,6 +1006,641 @@ function Store:setPropCommit(id: string, name: string, value: any)
 	self:_emit("document")
 end
 
+-- Set a property WITHOUT notifying subscribers. Used inside continuous gestures
+-- (canvas move / resize / rotate) where the driver updates the affected instance
+-- and handles directly, then calls flush() once on release to refresh the panels.
+-- record() must already have been called once to capture the pre-gesture state.
+function Store:setPropQuiet(id: string, name: string, value: any)
+	local node = self:getNode(id)
+	if not node then
+		return
+	end
+	node.props[name] = value
+end
+
+-- Notify subscribers after a batch of quiet writes (end of a live gesture).
+-- Does not record history (the gesture's record() already did).
+function Store:flush(tag: string?)
+	self:_emit(tag or "document")
+end
+
+-- Write several properties under a single undo entry (e.g. both alignment axes
+-- from the 3x3 grid, or a flex mode + ratio).
+function Store:setProps(id: string, values: { [string]: any })
+	local node = self:getNode(id)
+	if not node then
+		return
+	end
+	self:record()
+	for k, v in pairs(values) do
+		node.props[k] = v
+	end
+	self:_emit("document")
+end
+
+-- Switch a node's fill between solid color and gradient (a UIGradient modifier).
+-- Image fill was removed: Roblox frames have no image fill, and the old className-
+-- swap to ImageLabel/ImageButton orphaned children and crashed ("Parent is locked").
+-- Choosing solid/gradient on an imported image node also reverts it to a frame/button.
+-- Records one undo entry.
+function Store:setFillType(id: string, fillType: string)
+	local node = self:getNode(id)
+	if not node then
+		return
+	end
+	self:record()
+	-- Revert an imported image class back to a frame/button so the derived fill type
+	-- actually changes (ImageLabel→Frame, ImageButton→Button).
+	if node.className == "ImageLabel" then
+		node.className, node.kind = "Frame", "Frame"
+		node.props.Image = nil
+	elseif node.className == "ImageButton" then
+		node.className, node.kind = "TextButton", "Button"
+		node.props.Image = nil
+	end
+	-- One fill type at a time: drop any gradient unless gradient was chosen.
+	if fillType ~= "gradient" then
+		for i = #node.children, 1, -1 do
+			if node.children[i].className == "UIGradient" then
+				table.remove(node.children, i)
+			end
+		end
+	end
+	if fillType == "gradient" then
+		if not self:getModifier(id, "UIGradient") then
+			table.insert(node.children, Document.createNode("UIGradient"))
+		end
+	end
+	self:_emit("document")
+	self:_emit("selection") -- className/modifier change ⇒ inspector + layers rebuild
+end
+
+-- Apply a Figma constraint on one axis, mapping it to Roblox AnchorPoint + scale/
+-- offset so the layer resizes correctly when the parent resizes — while keeping its
+-- CURRENT on-canvas placement (computed from design px). axis = "h" | "v".
+--   left/top    : fixed offset from the near edge   (anchor 0,   pos = px from edge)
+--   right/bottom: fixed offset from the far edge    (anchor 1,   pos.Scale 1)
+--   center      : fixed offset from the center      (anchor .5,  pos.Scale .5)
+--   scale       : size + pos as a % of the parent   (pure Scale)
+--   stretch     : fixed margins on both edges       (Size.Scale 1, grows with parent)
+function Store:setConstraint(id: string, axis: string, mode: string)
+	local node = self:getNode(id)
+	if not node then
+		return
+	end
+	self:record()
+	local root = self.document
+	local pd = Document.parentDesignSize(root, id)
+	local ds = Document.designSize(root, id)
+	local tl = Document.designTopLeft(root, id)
+	local pos = node.props.Position or UDim2.new()
+	local size = node.props.Size or UDim2.new()
+	local anc = node.props.AnchorPoint or Vector2.new(0, 0)
+
+	-- Solve one axis; returns the new (anchor, posScale, posOffset, sizeScale, sizeOffset).
+	-- Position pins (left/right/center) FREEZE the size to fixed px on that axis (scale
+	-- 0, offset = current design size) so it doesn't grow/shrink when the parent does —
+	-- a leftover Size.Scale is exactly what would make a "Left"-pinned object resize.
+	local function solve(parentSpan: number, span: number, near: number)
+		parentSpan = math.max(1, parentSpan)
+		if mode == "left" or mode == "top" then
+			return 0, 0, Util.round(near), 0, Util.round(span)
+		elseif mode == "right" or mode == "bottom" then
+			return 1, 1, Util.round(near + span - parentSpan), 0, Util.round(span)
+		elseif mode == "center" then
+			return 0.5, 0.5, Util.round(near + span / 2 - parentSpan / 2), 0, Util.round(span)
+		elseif mode == "scale" then
+			return 0, Util.round(near / parentSpan, 4), 0, Util.round(span / parentSpan, 4), 0
+		elseif mode == "stretch" then
+			return 0, 0, Util.round(near), 1, Util.round(span - parentSpan)
+		end
+		return nil
+	end
+
+	if axis == "h" then
+		local a, ps, po, ss, so = solve(pd.X, ds.X, tl.X)
+		if a ~= nil then
+			anc = Vector2.new(a, anc.Y)
+			pos = UDim2.new(ps, po, pos.Y.Scale, pos.Y.Offset)
+			size = UDim2.new(ss, so, size.Y.Scale, size.Y.Offset)
+		end
+	else
+		local a, ps, po, ss, so = solve(pd.Y, ds.Y, tl.Y)
+		if a ~= nil then
+			anc = Vector2.new(anc.X, a)
+			pos = UDim2.new(pos.X.Scale, pos.X.Offset, ps, po)
+			size = UDim2.new(size.X.Scale, size.X.Offset, ss, so)
+		end
+	end
+	node.props.AnchorPoint = anc
+	node.props.Position = pos
+	node.props.Size = size
+	self:_emit("document")
+end
+
+-- Best-effort flip within the parent: mirror the node's position + anchor across
+-- the parent centerline on one axis ("h" | "v"). Roblox has no content flip, so
+-- this mirrors placement (useful for symmetric layouts). Records one entry.
+function Store:flipNode(id: string, axis: string)
+	local node = self:getNode(id)
+	if not node then
+		return
+	end
+	self:record()
+	local pos = node.props.Position or UDim2.new()
+	local anc = node.props.AnchorPoint or Vector2.new(0, 0)
+	if axis == "h" then
+		node.props.AnchorPoint = Vector2.new(1 - anc.X, anc.Y)
+		node.props.Position = UDim2.new(1 - pos.X.Scale, -pos.X.Offset, pos.Y.Scale, pos.Y.Offset)
+	else
+		node.props.AnchorPoint = Vector2.new(anc.X, 1 - anc.Y)
+		node.props.Position = UDim2.new(pos.X.Scale, pos.X.Offset, 1 - pos.Y.Scale, -pos.Y.Offset)
+	end
+	self:_emit("document")
+end
+
+-- True if any non-modifier child of `node` is set to Fill on `axis` ("x" | "y").
+-- Fill on the layout's primary axis = a UIFlexItem; on the cross axis (or with no
+-- layout) = Size.Scale ~1. Used to enforce the parent-hug / child-fill exclusion.
+function Store:_anyChildFills(node, axis: string): boolean
+	local list = self:getModifier(node.id, "UIListLayout")
+	local primaryAxis = nil
+	if list then
+		primaryAxis = (list.props.FillDirection == Enum.FillDirection.Horizontal) and "x" or "y"
+	end
+	for _, child in ipairs(node.children) do
+		if not Document.isModifier(child) then
+			if axis == primaryAxis then
+				local flex = nil
+				for _, c in ipairs(child.children) do
+					if c.className == "UIFlexItem" then
+						flex = c
+						break
+					end
+				end
+				if flex and flex.props.FlexMode == Enum.UIFlexMode.Fill then
+					return true
+				end
+			else
+				local s = child.props.Size or UDim2.new()
+				local scale = (axis == "x") and s.X.Scale or s.Y.Scale
+				if scale >= 0.999 then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+-- Convert one or both axes to a Fixed pixel size (clearing Hug/AutomaticSize and any
+-- Fill: UIFlexItem on the primary axis, Size.Scale on the cross axis), baking in the
+-- given pixel size on the cleared axes. Used when the user manually drags a resize
+-- handle — Figma turns a Hug/Fill object Fixed the moment you resize it by hand, so
+-- the explicit size doesn't silently fight the auto/fill rule. Mutates quietly (the
+-- caller's resize gesture already recorded history and will flush).
+function Store:setAxesFixedQuiet(id: string, clearX: boolean, clearY: boolean, px: Vector2)
+	local node = self:getNode(id)
+	if not node then
+		return
+	end
+	local auto = node.props.AutomaticSize or Enum.AutomaticSize.None
+	local hugX = (auto == Enum.AutomaticSize.X or auto == Enum.AutomaticSize.XY) and not clearX
+	local hugY = (auto == Enum.AutomaticSize.Y or auto == Enum.AutomaticSize.XY) and not clearY
+	node.props.AutomaticSize = (hugX and hugY and Enum.AutomaticSize.XY)
+		or (hugX and Enum.AutomaticSize.X)
+		or (hugY and Enum.AutomaticSize.Y)
+		or Enum.AutomaticSize.None
+
+	local size = node.props.Size or UDim2.new()
+	local sx, ox, sy, oy = size.X.Scale, size.X.Offset, size.Y.Scale, size.Y.Offset
+	if clearX then
+		sx, ox = 0, math.floor(px.X + 0.5)
+	end
+	if clearY then
+		sy, oy = 0, math.floor(px.Y + 0.5)
+	end
+	node.props.Size = UDim2.new(sx, ox, sy, oy)
+
+	-- Drop a UIFlexItem (fill on the parent's primary axis) when its axis was cleared.
+	local parent = self:getParent(id)
+	local list = parent and self:getModifier(parent.id, "UIListLayout")
+	if list then
+		local primaryAxis = (list.props.FillDirection == Enum.FillDirection.Horizontal) and "x" or "y"
+		if (primaryAxis == "x" and clearX) or (primaryAxis == "y" and clearY) then
+			for i = #node.children, 1, -1 do
+				if node.children[i].className == "UIFlexItem" then
+					table.remove(node.children, i)
+				end
+			end
+		end
+	end
+end
+
+-- Set a single axis's sizing mode (Figma Fixed / Hug / Fill). axis = "x" | "y".
+--   fixed: a pixel size (Scale 0, Offset = current design px), no AutomaticSize.
+--   hug:   AutomaticSize on that axis (frame/text shrinks to its contents).
+--   fill:  on the parent auto-layout's PRIMARY axis -> UIFlexItem grow; on the cross
+--          axis (or with no layout parent) -> Size.Scale = 1 (stretch to parent).
+function Store:setDimensionSizing(id: string, axis: string, mode: string)
+	local node = self:getNode(id)
+	if not node then
+		return
+	end
+	self:record()
+	-- Eligibility rules (see canHug/canFill):
+	--   Fill only applies inside an auto-layout (UIListLayout) parent.
+	--   Hug only applies to text or a container that actually has children.
+	-- Anything else falls back to Fixed instead of producing a broken state.
+	if mode == "fill" and not self:canFill(id) then
+		mode = "fixed"
+	end
+	if mode == "hug" and not self:canHug(id) then
+		mode = "fixed"
+	end
+	-- Figma rule (mutual exclusion): a frame can't Hug an axis while one of its
+	-- children Fills that same axis. If asked to hug an axis a child already fills,
+	-- fall back to Fixed so we never end up in the broken "parent hug + child fill" state.
+	if mode == "hug" and self:_anyChildFills(node, axis) then
+		mode = "fixed"
+	end
+	local size = node.props.Size or UDim2.new()
+	local ds = Document.designSize(self.document, id)
+	local auto = node.props.AutomaticSize or Enum.AutomaticSize.None
+	local hugX = auto == Enum.AutomaticSize.X or auto == Enum.AutomaticSize.XY
+	local hugY = auto == Enum.AutomaticSize.Y or auto == Enum.AutomaticSize.XY
+	if axis == "x" then
+		hugX = mode == "hug"
+	else
+		hugY = mode == "hug"
+	end
+
+	-- Text wraps automatically when its width is constrained (Fixed/Fill); auto-width
+	-- (Hug on X) must not wrap. Mirrors setTextSizing so the two controls stay in sync.
+	if node.className == "TextLabel" or node.className == "TextButton" or node.className == "TextBox" then
+		if axis == "x" then
+			node.props.TextWrapped = (mode ~= "hug")
+		end
+	end
+	node.props.AutomaticSize = (hugX and hugY and Enum.AutomaticSize.XY)
+		or (hugX and Enum.AutomaticSize.X)
+		or (hugY and Enum.AutomaticSize.Y)
+		or Enum.AutomaticSize.None
+
+	local parent = self:getParent(id)
+	local listLayout = parent and self:getModifier(parent.id, "UIListLayout")
+	local primaryAxis = nil
+	if listLayout then
+		primaryAxis = (listLayout.props.FillDirection == Enum.FillDirection.Horizontal) and "x" or "y"
+	end
+
+	-- New Size component on this axis.
+	local sc, off
+	if mode == "fill" and primaryAxis == axis then
+		sc, off = 0, math.floor((axis == "x" and ds.X or ds.Y) + 0.5) -- flex drives the size
+	elseif mode == "fill" then
+		sc, off = 1, 0 -- cross axis / no layout: stretch to parent
+	elseif mode == "hug" then
+		sc, off = 0, 0 -- true hug: offset 0 so AutomaticSize shrinks to content (no minimum)
+	else -- fixed
+		sc, off = 0, math.floor((axis == "x" and ds.X or ds.Y) + 0.5)
+	end
+	if axis == "x" then
+		size = UDim2.new(sc, off, size.Y.Scale, size.Y.Offset)
+	else
+		size = UDim2.new(size.X.Scale, size.X.Offset, sc, off)
+	end
+	node.props.Size = size
+
+	-- Figma rule: a child set to Fill forces its parent off Hug on that axis (they're
+	-- mutually exclusive; child wins). Bake the parent to a Fixed px size on that axis
+	-- using its measured (rendered) size so it doesn't collapse.
+	if mode == "fill" then
+		local parent = self:getParent(id)
+		if parent and parent ~= self.document then
+			local pAuto = parent.props.AutomaticSize or Enum.AutomaticSize.None
+			local pHugX = pAuto == Enum.AutomaticSize.X or pAuto == Enum.AutomaticSize.XY
+			local pHugY = pAuto == Enum.AutomaticSize.Y or pAuto == Enum.AutomaticSize.XY
+			if (axis == "x" and pHugX) or (axis == "y" and pHugY) then
+				local pEff = self:effectiveSize(parent.id)
+				local pSize = parent.props.Size or UDim2.new()
+				if axis == "x" then
+					pHugX = false
+					parent.props.Size = UDim2.new(0, math.floor(pEff.X + 0.5), pSize.Y.Scale, pSize.Y.Offset)
+				else
+					pHugY = false
+					parent.props.Size = UDim2.new(pSize.X.Scale, pSize.X.Offset, 0, math.floor(pEff.Y + 0.5))
+				end
+				parent.props.AutomaticSize = (pHugX and pHugY and Enum.AutomaticSize.XY)
+					or (pHugX and Enum.AutomaticSize.X)
+					or (pHugY and Enum.AutomaticSize.Y)
+					or Enum.AutomaticSize.None
+			end
+		end
+	end
+
+	-- UIFlexItem (one per element, on the parent's main axis) only when filling primary.
+	if primaryAxis == axis then
+		if mode == "fill" then
+			local flex = self:getModifier(id, "UIFlexItem")
+			if not flex then
+				flex = Document.createNode("UIFlexItem")
+				table.insert(node.children, flex)
+			end
+			flex.props.FlexMode = Enum.UIFlexMode.Fill
+		else
+			for i = #node.children, 1, -1 do
+				if node.children[i].className == "UIFlexItem" then
+					table.remove(node.children, i)
+				end
+			end
+		end
+	end
+	self:_emit("document")
+	self:_emit("selection")
+end
+
+-- Set per-side padding offsets (any subset). Auto-creates the UIPadding modifier on
+-- first non-zero value and removes it when all sides return to 0. Records one entry.
+function Store:setPadding(id: string, updates: { [string]: number })
+	local node = self:getNode(id)
+	if not node then
+		return
+	end
+	local sides = { "PaddingTop", "PaddingBottom", "PaddingLeft", "PaddingRight" }
+	local mod = self:getModifier(id, "UIPadding")
+	local final = {}
+	for _, s in ipairs(sides) do
+		local v = mod and mod.props[s]
+		final[s] = (typeof(v) == "UDim" and v.Offset) or 0
+	end
+	for s, v in pairs(updates) do
+		final[s] = v
+	end
+	local needed = false
+	for _, s in ipairs(sides) do
+		if final[s] ~= 0 then
+			needed = true
+		end
+	end
+	self:record()
+	if needed then
+		if not mod then
+			mod = Document.createNode("UIPadding")
+			table.insert(node.children, mod)
+		end
+		for _, s in ipairs(sides) do
+			mod.props[s] = UDim.new(0, final[s])
+		end
+	elseif mod then
+		for i = #node.children, 1, -1 do
+			if node.children[i].className == "UIPadding" then
+				table.remove(node.children, i)
+			end
+		end
+	end
+	self:_emit("document")
+	self:_emit("selection")
+end
+
+-- Figma text resizing mode → Roblox AutomaticSize + TextWrapped.
+--   auto_width : box grows to the text on one line (no wrap)  -> AutomaticSize XY, wrap off
+--   auto_height: fixed width, height fits the wrapped text     -> AutomaticSize Y,  wrap on
+--   fixed      : both fixed; text wraps and can overflow/clip  -> AutomaticSize None, wrap on
+-- "fixed" bakes the current measured size so the box doesn't jump. Records one entry.
+function Store:setTextSizing(id: string, mode: string)
+	local node = self:getNode(id)
+	if not node then
+		return
+	end
+	self:record()
+	-- Roblox AutomaticSize treats the stored Size as a *minimum*, so an axis won't
+	-- visibly shrink to its content unless we also zero that axis's Size offset (this
+	-- is why "nothing changed" until the size was re-toggled). Zero the auto axes.
+	local size = node.props.Size or UDim2.new()
+	if mode == "auto_width" then
+		node.props.AutomaticSize = Enum.AutomaticSize.XY
+		node.props.TextWrapped = false
+		node.props.Size = UDim2.new(0, 0, 0, 0)
+	elseif mode == "auto_height" then
+		node.props.AutomaticSize = Enum.AutomaticSize.Y
+		node.props.TextWrapped = true
+		node.props.Size = UDim2.new(size.X.Scale, size.X.Offset, 0, 0)
+	else -- fixed
+		local m = self._measured[id]
+		if m then
+			node.props.Size = UDim2.fromOffset(math.floor(m.X + 0.5), math.floor(m.Y + 0.5))
+		end
+		node.props.AutomaticSize = Enum.AutomaticSize.None
+		node.props.TextWrapped = true
+	end
+	self:_emit("document")
+	self:_emit("selection")
+end
+
+-- Whether a node may use Hug (AutomaticSize) sizing: text always hugs its content;
+-- a container only hugs if it actually has (non-modifier) children to hug.
+function Store:canHug(id: string): boolean
+	local node = self:getNode(id)
+	if not node then
+		return false
+	end
+	if node.className == "TextLabel" or node.className == "TextButton" or node.className == "TextBox" then
+		return true
+	end
+	for _, c in ipairs(node.children) do
+		if not Document.isModifier(c) then
+			return true
+		end
+	end
+	return false
+end
+
+-- Whether a node may use Fill sizing: only when its parent is an auto-layout frame
+-- (has a UIListLayout) — Fill = flex-grow on the primary axis / stretch on the cross.
+function Store:canFill(id: string): boolean
+	local parent = self:getParent(id)
+	if not parent or parent == self.document then
+		return false
+	end
+	return self:getModifier(parent.id, "UIListLayout") ~= nil
+end
+
+-- Figma's Shift+A. On a single container frame it toggles auto layout in place
+-- (adding it makes the frame Hug its contents with a little padding). On multiple
+-- objects, or a single non-container, it wraps the selection in a NEW auto-layout
+-- frame (vertical, Hug sizing, padding) and reparents the items inside it.
+function Store:applyAutoLayout()
+	local nodes = self:getSelectedNodes()
+	if #nodes == 0 then
+		return
+	end
+	-- Single container: toggle auto layout in place.
+	if #nodes == 1 and Document.canHaveChildren(nodes[1]) then
+		local node = nodes[1]
+		if self:getModifier(node.id, "UIListLayout") or self:getModifier(node.id, "UIGridLayout") then
+			self:setLayoutFlow(node.id, "none") -- toggle off
+			return
+		end
+		self:record()
+		local list = Document.createNode("UIListLayout")
+		list.props.FillDirection = Enum.FillDirection.Vertical
+		list.props.Padding = UDim.new(0, 8)
+		table.insert(node.children, list)
+		if not self:getModifier(node.id, "UIPadding") then
+			table.insert(node.children, Document.createNode("UIPadding")) -- defaults to 8 each side
+		end
+		-- Hug contents (offset 0 so AutomaticSize shrinks to fit).
+		node.props.AutomaticSize = Enum.AutomaticSize.XY
+		node.props.Size = UDim2.new(0, 0, 0, 0)
+		self.expanded[node.id] = true
+		self:_emit("document")
+		self:_emit("selection")
+		return
+	end
+	-- Otherwise wrap the selection in a new auto-layout frame.
+	self:_wrapInAutoLayout(nodes)
+end
+
+-- Build a new vertical auto-layout frame (Hug + padding) around `nodes`, reparenting
+-- them inside it. Requires the nodes to share a parent (like grouping). The frame is
+-- positioned at the selection's top-left so it lands roughly in place; the children
+-- are then arranged by the list layout. Records one undo entry.
+function Store:_wrapInAutoLayout(nodes)
+	local parent
+	local entries = {}
+	local minX, minY = math.huge, math.huge
+	for _, node in ipairs(nodes) do
+		local found, p, idx = Document.find(self.document, node.id)
+		if not (found and p and idx) or Document.isModifier(node) then
+			return
+		end
+		if not parent then
+			parent = p
+		elseif p ~= parent then
+			return -- mixed parents not supported
+		end
+		table.insert(entries, { node = node, index = idx })
+		local tl = Document.designTopLeft(self.document, node.id)
+		minX, minY = math.min(minX, tl.X), math.min(minY, tl.Y)
+	end
+	if #entries == 0 or not parent then
+		return
+	end
+	table.sort(entries, function(a, b)
+		return a.index < b.index
+	end)
+	local insertIndex = entries[1].index
+
+	self:record()
+	for i = #entries, 1, -1 do
+		table.remove(parent.children, entries[i].index)
+	end
+	local frame = Document.createNode("Frame")
+	frame.name = "Auto layout"
+	frame.props.BackgroundTransparency = 1
+	frame.props.AnchorPoint = Vector2.new(0, 0)
+	frame.props.Position = UDim2.fromOffset(Util.round(minX), Util.round(minY))
+	frame.props.AutomaticSize = Enum.AutomaticSize.XY
+	frame.props.Size = UDim2.new(0, 0, 0, 0)
+	frame.props.ClipsDescendants = false
+	local list = Document.createNode("UIListLayout")
+	list.props.FillDirection = Enum.FillDirection.Vertical
+	list.props.Padding = UDim.new(0, 8)
+	table.insert(frame.children, list)
+	table.insert(frame.children, Document.createNode("UIPadding")) -- 8 each side
+	for _, entry in ipairs(entries) do
+		table.insert(frame.children, entry.node)
+	end
+	Document.insert(parent, frame, insertIndex)
+	self.expanded[frame.id] = true
+	self.selection = { frame.id }
+	self.selectionAnchor = frame.id
+	self:_emit("document")
+	self:_emit("selection")
+end
+
+-- Toggle a (vertical) auto-layout on a container — Figma's Shift+A (legacy single-node
+-- form; the selection-aware version is applyAutoLayout).
+function Store:toggleAutoLayout(id: string?)
+	if not id then
+		return
+	end
+	local node = self:getNode(id)
+	if not node or not Document.canHaveChildren(node) then
+		return
+	end
+	if self:getModifier(id, "UIListLayout") or self:getModifier(id, "UIGridLayout") then
+		self:setLayoutFlow(id, "none")
+	else
+		self:setLayoutFlow(id, "vertical")
+	end
+end
+
+-- Set a container's auto-layout flow: none / horizontal / vertical / grid. Vertical
+-- and horizontal share a UIListLayout (FillDirection); grid uses a UIGridLayout. The
+-- two layout classes are mutually exclusive. Records one entry.
+function Store:setLayoutFlow(id: string, flow: string)
+	local node = self:getNode(id)
+	if not node or not Document.canHaveChildren(node) then
+		return
+	end
+	local function removeMod(className)
+		for i = #node.children, 1, -1 do
+			if node.children[i].className == className then
+				table.remove(node.children, i)
+			end
+		end
+	end
+	self:record()
+	if flow == "none" then
+		removeMod("UIListLayout")
+		removeMod("UIGridLayout")
+	elseif flow == "grid" then
+		removeMod("UIListLayout")
+		if not self:getModifier(id, "UIGridLayout") then
+			table.insert(node.children, Document.createNode("UIGridLayout"))
+		end
+	else -- horizontal | vertical
+		removeMod("UIGridLayout")
+		local list = self:getModifier(id, "UIListLayout")
+		if not list then
+			list = Document.createNode("UIListLayout")
+			table.insert(node.children, list)
+		end
+		list.props.FillDirection = (flow == "horizontal") and Enum.FillDirection.Horizontal or Enum.FillDirection.Vertical
+	end
+	self.expanded[id] = true
+	self:_emit("document")
+	self:_emit("selection") -- layout class change ⇒ inspector rebuild
+end
+
+-- Set how a node sizes inside its auto-layout parent (Figma Fixed / Fill / Grow)
+-- via a UIFlexItem modifier. Only meaningful when the parent has a UIListLayout.
+function Store:setFlex(id: string, mode: string)
+	local node = self:getNode(id)
+	if not node then
+		return
+	end
+	if mode == "fixed" then
+		self:removeModifier(id, "UIFlexItem") -- records + emits if present
+		return
+	end
+	local mod = self:getModifier(id, "UIFlexItem")
+	self:record()
+	if not mod then
+		mod = Document.createNode("UIFlexItem")
+		table.insert(node.children, mod)
+	end
+	if mode == "fill" then
+		mod.props.FlexMode = Enum.UIFlexMode.Fill
+	elseif mode == "grow" then
+		mod.props.FlexMode = Enum.UIFlexMode.Grow
+		mod.props.GrowRatio = 1
+	end
+	self:_emit("document")
+end
+
 -- Modifiers --------------------------------------------------------------
 
 function Store:getModifier(nodeId: string, className: string)
@@ -1024,6 +1747,78 @@ function Store:setDocument(doc, keepHistory: boolean?)
 	self:_emit("document")
 	self:_emit("selection")
 	self:_emit("view")
+end
+
+function Store:getGuiType(): string
+	return self.document.guiType or "ScreenGui"
+end
+
+-- Convert the whole document to pixel offsets (keeps placement, drops Scale).
+function Store:bakeToOffset()
+	self:record()
+	Document.bakeToOffset(self.document)
+	self:_emit("document")
+end
+
+-- Container-specific properties seeded when switching the document's GUI type.
+local GUI_TYPE_DEFAULTS = {
+	ScreenGui = {
+		ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets,
+		IgnoreGuiInset = false,
+		DisplayOrder = 0,
+		ResetOnSpawn = false,
+		ClipToDeviceSafeArea = true,
+	},
+	SurfaceGui = {
+		Face = Enum.NormalId.Front,
+		SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud,
+		PixelsPerStud = 50,
+		AlwaysOnTop = false,
+		LightInfluence = 0,
+	},
+	BillboardGui = {
+		Size = UDim2.fromOffset(400, 200),
+		StudsOffset = Vector3.new(0, 2, 0),
+		MaxDistance = 100,
+		AlwaysOnTop = false,
+		LightInfluence = 0,
+	},
+}
+
+-- Switch the document's export container (ScreenGui / SurfaceGui / BillboardGui),
+-- seeding any missing type-specific properties. Records one undo entry.
+function Store:setGuiType(guiType: string)
+	self:record()
+	self.document.guiType = guiType
+	for k, v in pairs(GUI_TYPE_DEFAULTS[guiType] or {}) do
+		if self.document.props[k] == nil then
+			self.document.props[k] = v
+		end
+	end
+	self:_emit("document")
+	self:_emit("selection") -- the inspector shows different props per type
+end
+
+-- The canvas reports each node's rendered size here (design px) after every render,
+-- so Hug/AutomaticSize nodes — whose stored Size doesn't reflect their real size —
+-- can still be measured by the inspector and the conflict resolver.
+function Store:setMeasured(id: string, size: Vector2)
+	self._measured[id] = size
+end
+
+-- A node's size in design px, using the measured (rendered) size on any axis driven
+-- by AutomaticSize, and the stored design size elsewhere.
+function Store:effectiveSize(id: string): Vector2
+	local ds = Document.designSize(self.document, id)
+	local node = self:getNode(id)
+	local m = self._measured[id]
+	if not node or not m then
+		return ds
+	end
+	local auto = node.props.AutomaticSize or Enum.AutomaticSize.None
+	local autoX = auto == Enum.AutomaticSize.X or auto == Enum.AutomaticSize.XY
+	local autoY = auto == Enum.AutomaticSize.Y or auto == Enum.AutomaticSize.XY
+	return Vector2.new(autoX and m.X or ds.X, autoY and m.Y or ds.Y)
 end
 
 function Store:getCanvasSize(): Vector2

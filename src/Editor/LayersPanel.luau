@@ -22,6 +22,26 @@ local function modDown(...): boolean
 	return false
 end
 
+-- Per-kind accent colors so the tree reads at a glance (Figma color-codes object
+-- types similarly). Modifiers are muted; unknown kinds fall back to neutral.
+local KIND_COLORS = {
+	Screen = Color3.fromRGB(150, 156, 164),
+	Frame = Color3.fromRGB(94, 160, 255),
+	Ellipse = Color3.fromRGB(236, 130, 200),
+	Text = Color3.fromRGB(106, 196, 122),
+	Button = Color3.fromRGB(178, 140, 255),
+	Input = Color3.fromRGB(96, 200, 220),
+	Image = Color3.fromRGB(245, 168, 96),
+	ImageButton = Color3.fromRGB(245, 168, 96),
+	Scroll = Color3.fromRGB(120, 150, 245),
+}
+local function kindColor(node): Color3
+	if Document.isModifier(node) then
+		return Color3.fromRGB(135, 138, 146)
+	end
+	return KIND_COLORS[node.kind] or Color3.fromRGB(150, 156, 164)
+end
+
 local LayersPanel = {}
 LayersPanel.__index = LayersPanel
 
@@ -85,11 +105,16 @@ function LayersPanel.new(container: Instance, store)
 		size = UDim2.new(1, 0, 1, -(Theme.metrics.headerH + searchH)),
 	})
 	self.scroller.Position = UDim2.fromOffset(0, Theme.metrics.headerH + searchH)
+	-- Scroll on both axes: deeply-nested / long names widen rows past the panel,
+	-- and the canvas grows to fit so they can be scrolled to horizontally.
+	self.scroller.ScrollingDirection = Enum.ScrollingDirection.XY
+	self.scroller.AutomaticCanvasSize = Enum.AutomaticSize.XY
 	Create("UIListLayout", {
 		FillDirection = Enum.FillDirection.Vertical,
 		SortOrder = Enum.SortOrder.LayoutOrder,
 		Parent = self.scroller,
 	})
+	Create("UIPadding", { PaddingBottom = UDim.new(0, 24), Parent = self.scroller })
 
 	-- Drag-and-drop drop indicator (insertion line / reparent highlight). Sits on
 	-- top of the rows; positions are computed in container-local pixels.
@@ -226,13 +251,17 @@ function LayersPanel:_buildRow(node, depth: number, order: number, isRoot: boole
 	local selected = store:isSelected(node.id)
 	local hidden = node.props.Visible == false
 
+	-- Row fills the panel width (scale 1) but overflows by `extra` px when its
+	-- content (indent + icon + name + controls) is wider, enabling horizontal scroll.
+	local contentW = indent + 26 + #node.name * 7 + 56
+	local extra = math.max(0, contentW - (self._panelW or 240))
 	local row = Create("TextButton", {
 		Name = node.name,
 		Text = "",
 		AutoButtonColor = false,
 		BackgroundColor3 = selected and pal.selected or pal.panelBg,
 		BackgroundTransparency = selected and 0 or 1,
-		Size = UDim2.new(1, 0, 0, Theme.metrics.rowH),
+		Size = UDim2.new(1, extra, 0, Theme.metrics.rowH),
 		LayoutOrder = order,
 		Parent = self.scroller,
 	})
@@ -252,8 +281,10 @@ function LayersPanel:_buildRow(node, depth: number, order: number, isRoot: boole
 	end
 
 	-- Hover is reported to the store so the canvas highlights the same node (and
-	-- vice-versa); _repaint paints the row from store.hovered.
-	row.MouseEnter:Connect(function()
+	-- vice-versa); _repaint paints the row from store.hovered. MouseMoved (not
+	-- MouseEnter) always targets the row actually under the cursor, so the
+	-- highlighted row can't drift out of sync with the pointer.
+	row.MouseMoved:Connect(function()
 		store:setHover(node.id)
 	end)
 	row.MouseLeave:Connect(function()
@@ -287,15 +318,31 @@ function LayersPanel:_buildRow(node, depth: number, order: number, isRoot: boole
 		end)
 	end
 
-	-- type icon
+	-- type icon, tinted by node kind for at-a-glance color coding
 	local iconSlot = Create("Frame", {
 		BackgroundTransparency = 1,
 		Position = UDim2.fromOffset(indent + 6, 0),
 		Size = UDim2.fromOffset(16, Theme.metrics.rowH),
 		Parent = row,
 	})
-	local iconFn = (def and Icons.get(def.icon)) or Icons.frame
-	iconFn(Document.isModifier(node) and pal.dimText or pal.subText).Parent = iconSlot
+	-- Auto-layout frames read as a list/grid in teal so they stand out from plain frames.
+	local list, grid = false, false
+	for _, c in ipairs(node.children) do
+		if c.className == "UIListLayout" then
+			list = true
+		elseif c.className == "UIGridLayout" then
+			grid = true
+		end
+	end
+	local iconFn, iconColor
+	if grid or list then
+		iconFn = grid and Icons.grid or Icons.list
+		iconColor = Color3.fromRGB(110, 205, 170)
+	else
+		iconFn = (def and Icons.get(def.icon)) or Icons.frame
+		iconColor = kindColor(node)
+	end
+	iconFn(iconColor).Parent = iconSlot
 
 	-- name
 	local nameLabel = Create("TextLabel", {
@@ -540,6 +587,12 @@ function LayersPanel:_openContextMenu(node, absX: number, absY: number)
 		{ label = "Paste", shortcut = "Ctrl+V", enabled = store:hasClipboard(), onClick = function()
 			store:paste()
 		end },
+		{ label = "Copy properties", shortcut = "Ctrl+Alt+C", enabled = notRoot, onClick = function()
+			store:copyProperties()
+		end },
+		{ label = "Paste properties", shortcut = "Ctrl+Alt+V", enabled = store:hasPropertyClipboard() and notRoot, onClick = function()
+			store:pasteProperties()
+		end },
 		{ divider = true },
 		{ label = "Group selection", shortcut = "Ctrl+G", enabled = notRoot, onClick = function()
 			store:groupSelection()
@@ -582,6 +635,8 @@ function LayersPanel:rebuild()
 	local store = self.store
 	local filter = (self.filter or ""):lower()
 	local order = 0
+	-- Width the rows fill to; long content overflows past this for horizontal scroll.
+	self._panelW = math.max(160, self.container.AbsoluteSize.X)
 
 	if filter ~= "" then
 		-- Filtered view: show every node whose name matches, plus its ancestors for

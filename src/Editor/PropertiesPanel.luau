@@ -17,15 +17,42 @@ local Document = require(FigBlox.Core.Document)
 local PropertiesPanel = {}
 PropertiesPanel.__index = PropertiesPanel
 
-local FONT_OPTIONS = {
-	{ text = "Gotham", value = Font.fromEnum(Enum.Font.Gotham) },
-	{ text = "Gotham Medium", value = Font.fromEnum(Enum.Font.GothamMedium) },
-	{ text = "Gotham Bold", value = Font.fromEnum(Enum.Font.GothamBold) },
-	{ text = "Source Sans", value = Font.fromEnum(Enum.Font.SourceSans) },
-	{ text = "Source Sans Bold", value = Font.fromEnum(Enum.Font.SourceSansBold) },
-	{ text = "Roboto Mono", value = Font.fromEnum(Enum.Font.RobotoMono) },
-	{ text = "Fredoka One", value = Font.fromEnum(Enum.Font.FredokaOne) },
-	{ text = "Bangers", value = Font.fromEnum(Enum.Font.Bangers) },
+-- Font is split into a Family dropdown + a Weight dropdown (Figma-style). Each
+-- family is resolved to its Family asset string via Font.fromEnum so a family + a
+-- weight can be recombined into Font.new(family, weight, style).
+local FONT_FAMILY_NAMES = {
+	"Gotham", "Arial", "SourceSans", "Roboto", "RobotoMono", "Montserrat", "Nunito",
+	"Ubuntu", "Merriweather", "Kalam", "Oswald", "FredokaOne", "Bangers", "Creepster",
+	"PatrickHand", "PermanentMarker", "DenkOne", "Michroma", "Jura", "Grenze",
+	"IndieFlower", "AmaticSC", "Caveat", "Balthazar", "GrenzeGotisch", "Fondamento",
+}
+local FONT_FAMILY_OPTIONS = {}
+do
+	local seen = {}
+	for _, name in ipairs(FONT_FAMILY_NAMES) do
+		local ok, item = pcall(function()
+			return (Enum.Font :: any)[name]
+		end)
+		if ok and item then
+			local ok2, f = pcall(Font.fromEnum, item)
+			if ok2 and f and not seen[f.Family] then
+				seen[f.Family] = true
+				table.insert(FONT_FAMILY_OPTIONS, { text = name, value = f.Family })
+			end
+		end
+	end
+end
+
+local WEIGHT_OPTIONS = {
+	{ text = "Thin", value = Enum.FontWeight.Thin },
+	{ text = "ExtraLight", value = Enum.FontWeight.ExtraLight },
+	{ text = "Light", value = Enum.FontWeight.Light },
+	{ text = "Regular", value = Enum.FontWeight.Regular },
+	{ text = "Medium", value = Enum.FontWeight.Medium },
+	{ text = "SemiBold", value = Enum.FontWeight.SemiBold },
+	{ text = "Bold", value = Enum.FontWeight.Bold },
+	{ text = "ExtraBold", value = Enum.FontWeight.ExtraBold },
+	{ text = "Heavy", value = Enum.FontWeight.Heavy },
 }
 
 local function enumOptions(enum, names)
@@ -69,6 +96,8 @@ function PropertiesPanel.new(container: Instance, store)
 		Padding = UDim.new(0, 1),
 		Parent = self.scroller,
 	})
+	-- Breathing room so the last section isn't flush against the window bottom.
+	Create("UIPadding", { PaddingBottom = UDim.new(0, 32), Parent = self.scroller })
 
 	self._sig = nil
 	self:rebuild()
@@ -83,6 +112,8 @@ function PropertiesPanel.new(container: Instance, store)
 			else
 				self:_runUpdaters()
 			end
+		elseif tag == "measured" then
+			self:_runUpdaters() -- refresh size fields for Hug/AutomaticSize nodes
 		end
 	end)
 
@@ -114,6 +145,247 @@ function PropertiesPanel:_runUpdaters()
 	for _, fn in ipairs(self.updaters) do
 		pcall(fn)
 	end
+end
+
+-- Design-pixel geometry — delegates to Document so the inspector and the constraint
+-- math agree. Renderer-independent (ignores zoom); approximate under AutomaticSize.
+function PropertiesPanel:_designSize(nodeId: string): Vector2
+	return Document.designSize(self.store.document, nodeId)
+end
+
+function PropertiesPanel:_parentDesignSize(nodeId: string): Vector2
+	return Document.parentDesignSize(self.store.document, nodeId)
+end
+
+-- A compact field with an inline left glyph/letter (Figma's "X 0" / "Y 0" style).
+-- `prefix` is a one-letter string or an icon function. get():number, commit(text).
+function PropertiesPanel:_axisField(parent, prefix, get, commit, opts)
+	opts = opts or {}
+	local pal = Theme.palette()
+	local frame = Create("Frame", {
+		BackgroundColor3 = pal.inputBg,
+		Size = opts.width or UDim2.new(0.5, -2, 0, Theme.metrics.fieldH),
+		LayoutOrder = opts.layoutOrder or 0,
+		Parent = parent,
+		Children = { Widgets.corner(4), Widgets.stroke(pal.inputBorder, 1) },
+	})
+	local textLeft
+	if type(prefix) == "function" then
+		local ic = prefix(pal.dimText)
+		ic.Size = UDim2.fromOffset(12, 12)
+		ic.AnchorPoint = Vector2.new(0, 0.5)
+		ic.Position = UDim2.new(0, 6, 0.5, 0)
+		ic.Parent = frame
+		textLeft = 22
+	else
+		Create("TextLabel", {
+			Text = prefix,
+			BackgroundTransparency = 1,
+			FontFace = Theme.font.regular,
+			TextSize = 12,
+			TextColor3 = pal.dimText,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			Position = UDim2.fromOffset(7, 0),
+			Size = UDim2.new(0, 12, 1, 0),
+			Parent = frame,
+		})
+		textLeft = 21
+	end
+	local rightPad = opts.suffix and 16 or 4
+	local box = Create("TextBox", {
+		Text = Util.fmt(get()),
+		ClearTextOnFocus = false,
+		FontFace = Theme.font.regular,
+		TextSize = 13,
+		TextColor3 = pal.text,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(textLeft, 0),
+		Size = UDim2.new(1, -(textLeft + rightPad), 1, 0),
+		Parent = frame,
+	})
+	if opts.suffix then
+		Create("TextLabel", {
+			Text = opts.suffix,
+			BackgroundTransparency = 1,
+			FontFace = Theme.font.regular,
+			TextSize = 12,
+			TextColor3 = pal.dimText,
+			TextXAlignment = Enum.TextXAlignment.Right,
+			AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(1, -4, 0, 0),
+			Size = UDim2.new(0, 12, 1, 0),
+			Parent = frame,
+		})
+	end
+	box.FocusLost:Connect(function()
+		commit(box.Text)
+	end)
+	table.insert(self.updaters, function()
+		if not box:IsFocused() then
+			box.Text = Util.fmt(get())
+		end
+	end)
+	return frame, box
+end
+
+-- Derive the current Figma constraint mode per axis from AnchorPoint / scale, for
+-- reflecting state in the dropdowns + pad. h ∈ left/right/center/scale/stretch.
+function PropertiesPanel:_constraintModes(pid: string): (string, string)
+	local n = self.store:getNode(pid)
+	local anc = (n and n.props.AnchorPoint) or Vector2.new(0, 0)
+	local size = (n and n.props.Size) or UDim2.new()
+	local pos = (n and n.props.Position) or UDim2.new()
+	local function mode(ancV, sScale, pScale, pOffset, far, near)
+		if sScale >= 0.999 then
+			return "stretch"
+		elseif math.abs(ancV - 1) < 0.02 then
+			return far
+		elseif math.abs(ancV - 0.5) < 0.02 then
+			return "center"
+		elseif pScale ~= 0 and math.abs(pOffset) < 0.5 then
+			return "scale"
+		end
+		return near
+	end
+	return mode(anc.X, size.X.Scale, pos.X.Scale, pos.X.Offset, "right", "left"),
+		mode(anc.Y, size.Y.Scale, pos.Y.Scale, pos.Y.Offset, "bottom", "top")
+end
+
+-- Current sizing mode of one axis: fixed / hug / fill (mirrors Store:setDimensionSizing).
+function PropertiesPanel:_dimensionMode(pid: string, axis: string): string
+	local n = self.store:getNode(pid)
+	if not n then
+		return "fixed"
+	end
+	local auto = n.props.AutomaticSize or Enum.AutomaticSize.None
+	local hug = (axis == "x" and (auto == Enum.AutomaticSize.X or auto == Enum.AutomaticSize.XY))
+		or (axis == "y" and (auto == Enum.AutomaticSize.Y or auto == Enum.AutomaticSize.XY))
+	if hug then
+		return "hug"
+	end
+	local parent = self.store:getParent(pid)
+	local listLayout = parent and self.store:getModifier(parent.id, "UIListLayout")
+	local primaryAxis = listLayout and ((listLayout.props.FillDirection == Enum.FillDirection.Horizontal) and "x" or "y") or nil
+	if primaryAxis == axis and self.store:getModifier(pid, "UIFlexItem") then
+		return "fill"
+	end
+	local size = n.props.Size or UDim2.new()
+	local scale = (axis == "x") and size.X.Scale or size.Y.Scale
+	if scale >= 0.999 then
+		return "fill"
+	end
+	return "fixed"
+end
+
+-- Current Figma text resizing mode from AutomaticSize.
+function PropertiesPanel:_textSizingMode(pid: string): string
+	local n = self.store:getNode(pid)
+	local auto = (n and n.props.AutomaticSize) or Enum.AutomaticSize.None
+	if auto == Enum.AutomaticSize.XY then
+		return "auto_width"
+	elseif auto == Enum.AutomaticSize.Y then
+		return "auto_height"
+	end
+	return "fixed"
+end
+
+-- One dimension row: a Fixed/Hug/Fill dropdown + the px field (design size on that axis).
+function PropertiesPanel:_dimRow(parent, pid, label, axis)
+	local store = self.store
+	local _, control = Widgets.row(label, { parent = parent, labelWidth = 64 })
+	local function getPx()
+		-- Effective size: the measured (rendered) size on Hug axes, stored size otherwise.
+		local ds = store:effectiveSize(pid)
+		return axis == "x" and ds.X or ds.Y
+	end
+	local box, ctrl = Widgets.textInput({
+		text = Util.fmt(getPx()), align = Enum.TextXAlignment.Center, size = UDim2.new(0.42, -2, 1, 0),
+		onCommit = function(t)
+			local n = store:getNode(pid)
+			if not n then
+				return
+			end
+			local size = n.props.Size or UDim2.new()
+			local v = Util.toNumber(t, getPx())
+			store:setPropCommit(pid, "Size", axis == "x"
+				and UDim2.new(0, Util.round(v), size.Y.Scale, size.Y.Offset)
+				or UDim2.new(size.X.Scale, size.X.Offset, 0, Util.round(v)))
+		end,
+	})
+	box.Parent = control
+	-- Only offer Hug/Fill where they're valid: Hug needs text or children, Fill needs
+	-- an auto-layout parent (mirrors Store:canHug / canFill, which also enforce it).
+	local dimOptions = { { value = "fixed", text = "Fixed" } }
+	if store:canHug(pid) then
+		table.insert(dimOptions, { value = "hug", text = "Hug" })
+	end
+	if store:canFill(pid) then
+		table.insert(dimOptions, { value = "fill", text = "Fill" })
+	end
+	local _, setDD = Widgets.dropdown({
+		options = dimOptions,
+		value = self:_dimensionMode(pid, axis),
+		parent = control,
+		size = UDim2.new(0.58, -2, 1, 0),
+		onChange = function(m)
+			store:setDimensionSizing(pid, axis, m)
+		end,
+	})
+	table.insert(self.updaters, function()
+		setDD(self:_dimensionMode(pid, axis))
+		if not box:IsFocused() then
+			ctrl.set(Util.fmt(getPx()))
+		end
+	end)
+end
+
+-- Padding: a simple X (left/right) + Y (top/bottom) row, with a "…" toggle that
+-- reveals the per-side 2×2 grid. The UIPadding modifier is auto-added/removed.
+function PropertiesPanel:_paddingControls(parent, pid)
+	local store = self.store
+	local fieldH = Theme.metrics.fieldH
+	local function getOff(side)
+		local m = store:getModifier(pid, "UIPadding")
+		local v = m and m.props[side]
+		return (typeof(v) == "UDim" and v.Offset) or 0
+	end
+
+	local _, simpleCtrl = Widgets.row("Padding", { parent = parent, labelWidth = 64 })
+	local advBox
+	self:_axisField(simpleCtrl, "X", function() return getOff("PaddingLeft") end, function(t)
+		local v = Util.toNumber(t, getOff("PaddingLeft"))
+		store:setPadding(pid, { PaddingLeft = v, PaddingRight = v })
+	end, { width = UDim2.new(0.5, -16, 0, fieldH) })
+	self:_axisField(simpleCtrl, "Y", function() return getOff("PaddingTop") end, function(t)
+		local v = Util.toNumber(t, getOff("PaddingTop"))
+		store:setPadding(pid, { PaddingTop = v, PaddingBottom = v })
+	end, { width = UDim2.new(0.5, -16, 0, fieldH) })
+	Widgets.iconButton({ icon = Icons.padding, parent = simpleCtrl, size = fieldH, onClick = function()
+		if advBox then
+			advBox.Visible = not advBox.Visible
+		end
+	end })
+
+	advBox = Create("Frame", {
+		BackgroundTransparency = 1,
+		AutomaticSize = Enum.AutomaticSize.Y,
+		Size = UDim2.new(1, 0, 0, 0),
+		Visible = false,
+		Parent = parent,
+		Children = { Widgets.vlist(4) },
+	})
+	local function advRow(a, la, b, lb)
+		local r = Create("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, fieldH), Parent = advBox, Children = { Widgets.hlist(4) } })
+		self:_axisField(r, la, function() return getOff(a) end, function(t)
+			store:setPadding(pid, { [a] = Util.toNumber(t, getOff(a)) })
+		end, { width = UDim2.new(0.5, -2, 0, fieldH) })
+		self:_axisField(r, lb, function() return getOff(b) end, function(t)
+			store:setPadding(pid, { [b] = Util.toNumber(t, getOff(b)) })
+		end, { width = UDim2.new(0.5, -2, 0, fieldH) })
+	end
+	advRow("PaddingTop", "T", "PaddingBottom", "B")
+	advRow("PaddingLeft", "L", "PaddingRight", "R")
 end
 
 -- Field builders (closures capture store + the primary id) -----------------
@@ -202,6 +474,129 @@ function PropertiesPanel:_makeBuilders(pid: string)
 		end
 		build("X", true, 1)
 		build("Y", false, 2)
+	end
+
+	-- Two px fields (X / Y) showing the node's true DESIGN pixels (scale*parent +
+	-- offset), the Figma-style "show pixels, keep scale under the hood" model. Editing
+	-- adjusts only the Offset so the on-canvas px matches the typed value while any
+	-- Scale (set via Constraints / Advanced for responsiveness) is preserved.
+	function B.offsetField(parent, label, propName, opts)
+		opts = opts or {}
+		local labels = opts.axisLabels or { "X", "Y" }
+		local function get()
+			return getProp(propName, UDim2.new()) :: UDim2
+		end
+		local function parentDesign()
+			return self:_parentDesignSize(pid)
+		end
+		local function pxOf(isX: boolean): number
+			local ud, pd = get(), parentDesign()
+			if isX then
+				return pd.X * ud.X.Scale + ud.X.Offset
+			end
+			return pd.Y * ud.Y.Scale + ud.Y.Offset
+		end
+		local _, control = Widgets.row(label, { parent = parent, labelWidth = opts.labelWidth or 64 })
+		local function axis(isX: boolean)
+			local box, ctrl = Widgets.textInput({
+				text = Util.fmt(pxOf(isX)),
+				align = Enum.TextXAlignment.Center,
+				placeholder = isX and labels[1] or labels[2],
+				size = UDim2.new(0.5, -2, 1, 0),
+				onCommit = function(text)
+					local ud, pd = get(), parentDesign()
+					local v = Util.toNumber(text, pxOf(isX))
+					local nd
+					if isX then
+						nd = UDim2.new(ud.X.Scale, Util.round(v - pd.X * ud.X.Scale), ud.Y.Scale, ud.Y.Offset)
+					else
+						nd = UDim2.new(ud.X.Scale, ud.X.Offset, ud.Y.Scale, Util.round(v - pd.Y * ud.Y.Scale))
+					end
+					store:setPropCommit(pid, propName, nd)
+				end,
+			})
+			box.Parent = control
+			table.insert(updaters, function()
+				if not box:IsFocused() then
+					ctrl.set(Util.fmt(pxOf(isX)))
+				end
+			end)
+		end
+		axis(true)
+		axis(false)
+	end
+
+	-- Opacity slider shown as 0..100% but stored as the matching Transparency
+	-- (0% opacity == fully transparent). targetId lets it drive a modifier's prop.
+	function B.opacityField(parent, label, propName, opts)
+		opts = opts or {}
+		local targetId = opts.targetId or pid
+		local function opacity()
+			return (1 - getProp(propName, 0, targetId)) * 100
+		end
+		local _, control = Widgets.row(label, { parent = parent, labelWidth = 64 })
+		local numBox, numCtrl
+		local slider, setSlider = Widgets.slider({
+			min = 0, max = 100, value = opacity(), step = 1,
+			size = UDim2.new(1, -46, 1, 0),
+			onBegin = function()
+				store:record()
+			end,
+			onChange = function(v)
+				store:setProp(targetId, propName, 1 - v / 100)
+				if numCtrl then
+					numCtrl.set(Util.fmt(v))
+				end
+			end,
+		})
+		slider.Parent = control
+		numBox, numCtrl = Widgets.textInput({
+			text = Util.fmt(opacity()), align = Enum.TextXAlignment.Center, size = UDim2.new(0, 42, 1, 0),
+			onCommit = function(text)
+				local v = Util.clamp(Util.toNumber(text, opacity()), 0, 100)
+				store:setPropCommit(targetId, propName, 1 - v / 100)
+			end,
+		})
+		numBox.Parent = control
+		table.insert(updaters, function()
+			setSlider(opacity())
+			if not numBox:IsFocused() then
+				numCtrl.set(Util.fmt(opacity()))
+			end
+		end)
+	end
+
+	-- A px field bound to UICorner's radius: setting a value auto-creates the
+	-- UICorner modifier; clearing to 0 removes it.
+	function B.cornerField(parent, label)
+		local function getRadius(): number
+			local m = store:getModifier(pid, "UICorner")
+			if m and typeof(m.props.CornerRadius) == "UDim" then
+				return m.props.CornerRadius.Offset
+			end
+			return 0
+		end
+		local _, control = Widgets.row(label, { parent = parent, labelWidth = 64 })
+		local box, ctrl = Widgets.textInput({
+			text = Util.fmt(getRadius()), align = Enum.TextXAlignment.Center, size = UDim2.new(1, 0, 1, 0),
+			onCommit = function(text)
+				local n = math.max(0, Util.toNumber(text, getRadius()))
+				if n > 0 then
+					local mod = store:ensureModifier(pid, "UICorner")
+					if mod then
+						store:setPropCommit(mod.id, "CornerRadius", UDim.new(0, n))
+					end
+				else
+					store:removeModifier(pid, "UICorner")
+				end
+			end,
+		})
+		box.Parent = control
+		table.insert(updaters, function()
+			if not box:IsFocused() then
+				ctrl.set(Util.fmt(getRadius()))
+			end
+		end)
 	end
 
 	function B.vector2Field(parent, label, propName)
@@ -446,8 +841,63 @@ function PropertiesPanel:_buildDocumentSection()
 	end)
 
 	B.colorField(canvas.content, "Background", "BackgroundColor3")
+	Widgets.button({
+		text = "Flatten to pixels",
+		parent = canvas.content,
+		onClick = function()
+			store:bakeToOffset()
+		end,
+	})
 
-	local presets = self:_section("Device presets", 2, false)
+	-- Container: which LayerCollector this exports to, plus its properties.
+	local container = self:_section("Container", 2)
+	local _, typeControl = Widgets.row("Type", { parent = container.content, labelWidth = 64 })
+	local _, setType = Widgets.dropdown({
+		options = {
+			{ value = "ScreenGui", text = "ScreenGui" },
+			{ value = "SurfaceGui", text = "SurfaceGui" },
+			{ value = "BillboardGui", text = "BillboardGui" },
+		},
+		value = store:getGuiType(),
+		parent = typeControl,
+		size = UDim2.new(1, 0, 1, 0),
+		onChange = function(v)
+			store:setGuiType(v)
+		end,
+	})
+	table.insert(self.updaters, function()
+		setType(store:getGuiType())
+	end)
+	local function rootCheck(parent, label, propName)
+		B.checkField(parent, label, function()
+			local n = store:getNode(pid)
+			return n and n.props[propName] == true
+		end, function(v)
+			store:setPropCommit(pid, propName, v)
+		end)
+	end
+	local gt = store:getGuiType()
+	if gt == "ScreenGui" then
+		B.dropdownField(container.content, "Insets",
+			enumOptions(Enum.ScreenInsets, { "None", "DeviceSafeInsets", "CoreUISafeInsets" }), "ScreenInsets")
+		rootCheck(container.content, "Ignore inset", "IgnoreGuiInset")
+		B.numField(container.content, "Order", "DisplayOrder")
+		rootCheck(container.content, "Reset on spawn", "ResetOnSpawn")
+		rootCheck(container.content, "Safe area clip", "ClipToDeviceSafeArea")
+	elseif gt == "SurfaceGui" then
+		B.dropdownField(container.content, "Face",
+			enumOptions(Enum.NormalId, { "Front", "Back", "Top", "Bottom", "Left", "Right" }), "Face")
+		B.numField(container.content, "Px/stud", "PixelsPerStud")
+		rootCheck(container.content, "Always on top", "AlwaysOnTop")
+		B.sliderField(container.content, "Light", "LightInfluence", 0, 1, { step = 0.01 })
+	elseif gt == "BillboardGui" then
+		B.udim2Field(container.content, "Size", "Size")
+		B.numField(container.content, "Max dist", "MaxDistance")
+		rootCheck(container.content, "Always on top", "AlwaysOnTop")
+		B.sliderField(container.content, "Light", "LightInfluence", 0, 1, { step = 0.01 })
+	end
+
+	local presets = self:_section("Device presets", 3, false)
 	local function presetButton(name, w, h)
 		Widgets.button({
 			text = name .. "  (" .. w .. "×" .. h .. ")",
@@ -533,14 +983,11 @@ function PropertiesPanel:_buildSingleSections(node)
 	end
 	local pid = node.id
 	local B = self:_makeBuilders(pid)
-	local order = 0
-	local function nextOrder()
-		order += 1
-		return order
-	end
 
+	-- Sections use explicit order (LayoutOrder) so visual order is independent of
+	-- build order: Layer, Arrange, Position, Auto layout, Appearance, Fill, Stroke, Text.
 	-- Layer ------------------------------------------------------------
-	local layer = self:_section("Layer", nextOrder())
+	local layer = self:_section("Layer", 1)
 	local _, nameControl = Widgets.row("Name", { parent = layer.content, labelWidth = 64 })
 	local nameBox, nameCtrl = Widgets.textInput({
 		text = node.name, size = UDim2.new(1, 0, 1, 0),
@@ -570,15 +1017,158 @@ function PropertiesPanel:_buildSingleSections(node)
 		store:setLocked(pid, v)
 	end)
 
-	-- Transform --------------------------------------------------------
-	local transform = self:_section("Transform", nextOrder())
-	B.udim2Field(transform.content, "Position", "Position")
-	B.udim2Field(transform.content, "Size", "Size")
-	B.vector2Field(transform.content, "Anchor", "AnchorPoint")
-	B.numField(transform.content, "Rotation", "Rotation")
+	-- Position: the Figma block — Alignment, X/Y (design px), Constraints (dropdowns
+	-- + interactive pin pad), Rotation (+ flips). Scale stays under the hood.
+	local pal = Theme.palette()
+	local fieldH = Theme.metrics.fieldH
+	local position = self:_section("Position", 3)
+	local pc = position.content
+	local subOrder = 0
+	local function nextSub()
+		subOrder += 1
+		return subOrder
+	end
+	local function subLabel(text)
+		Create("TextLabel", {
+			Text = text,
+			BackgroundTransparency = 1,
+			FontFace = Theme.font.regular,
+			TextSize = 11,
+			TextColor3 = pal.subText,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			Size = UDim2.new(1, 0, 0, 14),
+			LayoutOrder = nextSub(),
+			Parent = pc,
+		})
+	end
+	local function ctrlRow(height)
+		return Create("Frame", {
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, 0, 0, height or fieldH),
+			LayoutOrder = nextSub(),
+			Parent = pc,
+			Children = { Widgets.hlist(4) },
+		})
+	end
+	local function spacer(row, order, px)
+		Create("Frame", { BackgroundTransparency = 1, Size = UDim2.fromOffset(px, 1), LayoutOrder = order, Parent = row })
+	end
 
-	-- Arrange ----------------------------------------------------------
-	local arrange = self:_section("Arrange", nextOrder(), false)
+	-- Alignment
+	subLabel("Alignment")
+	local alignRow = ctrlRow()
+	local function alignBtn(icon, mode, lo)
+		Widgets.iconButton({ icon = icon, parent = alignRow, layoutOrder = lo, size = fieldH, onClick = function()
+			self:_align(pid, mode)
+		end })
+	end
+	alignBtn(Icons.alignLeft, "left", 1)
+	alignBtn(Icons.alignHCenter, "hcenter", 2)
+	alignBtn(Icons.alignRight, "right", 3)
+	spacer(alignRow, 4, 6)
+	alignBtn(Icons.alignTop, "top", 5)
+	alignBtn(Icons.alignVCenter, "vcenter", 6)
+	alignBtn(Icons.alignBottom, "bottom", 7)
+	spacer(alignRow, 8, 6)
+	Widgets.iconButton({ icon = Icons.distribute, parent = alignRow, layoutOrder = 9, size = fieldH, onClick = function()
+		self.store:distributeSelection("y")
+	end })
+
+	-- Position X / Y (design px) + "make absolute" button
+	subLabel("Position")
+	local posRow = ctrlRow()
+	-- Figma X/Y is the layer's top-left corner (accounts for AnchorPoint), in design
+	-- px. Editing adjusts only Position.Offset so any Scale (constraints) is kept.
+	local function getTopLeft(isX)
+		local tl = Document.designTopLeft(store.document, pid)
+		return isX and tl.X or tl.Y
+	end
+	local function commitTopLeft(isX, text)
+		local nn = store:getNode(pid)
+		if not nn then
+			return
+		end
+		local pd = self:_parentDesignSize(pid)
+		local ds = self:_designSize(pid)
+		local pos = nn.props.Position or UDim2.new()
+		local anc = nn.props.AnchorPoint or Vector2.new(0, 0)
+		local v = Util.toNumber(text, getTopLeft(isX))
+		if isX then
+			store:setPropCommit(pid, "Position", UDim2.new(pos.X.Scale, Util.round(v + anc.X * ds.X - pd.X * pos.X.Scale), pos.Y.Scale, pos.Y.Offset))
+		else
+			store:setPropCommit(pid, "Position", UDim2.new(pos.X.Scale, pos.X.Offset, pos.Y.Scale, Util.round(v + anc.Y * ds.Y - pd.Y * pos.Y.Scale)))
+		end
+	end
+	self:_axisField(posRow, "X", function() return getTopLeft(true) end, function(t) commitTopLeft(true, t) end,
+		{ layoutOrder = 1, width = UDim2.new(0.5, -16, 0, fieldH) })
+	self:_axisField(posRow, "Y", function() return getTopLeft(false) end, function(t) commitTopLeft(false, t) end,
+		{ layoutOrder = 2, width = UDim2.new(0.5, -16, 0, fieldH) })
+	Widgets.iconButton({ icon = Icons.absolute, parent = posRow, layoutOrder = 3, size = fieldH, active = true, onClick = function()
+		-- Bake the on-canvas pixels into pure offset (absolute position), keeping anchor.
+		local nn = store:getNode(pid)
+		local pd = self:_parentDesignSize(pid)
+		local ud = (nn and nn.props.Position) or UDim2.new()
+		store:setPropCommit(pid, "Position", UDim2.new(0, Util.round(pd.X * ud.X.Scale + ud.X.Offset), 0, Util.round(pd.Y * ud.Y.Scale + ud.Y.Offset)))
+	end })
+
+	-- Constraints: two dropdowns + the interactive pin pad.
+	subLabel("Constraints")
+	local conRow = Create("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 64), LayoutOrder = nextSub(), Parent = pc })
+	local conLeft = Create("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -96, 1, 0), Parent = conRow, Children = { Widgets.vlist(6) } })
+	local hOpts = {
+		{ value = "left", text = "Left" }, { value = "center", text = "Center" }, { value = "right", text = "Right" },
+		{ value = "scale", text = "Scale" }, { value = "stretch", text = "Left & right" },
+	}
+	local vOpts = {
+		{ value = "top", text = "Top" }, { value = "center", text = "Center" }, { value = "bottom", text = "Bottom" },
+		{ value = "scale", text = "Scale" }, { value = "stretch", text = "Top & bottom" },
+	}
+	local hm0, vm0 = self:_constraintModes(pid)
+	local _, setHDD = Widgets.dropdown({ options = hOpts, value = hm0, icon = Icons.constrainH, parent = conLeft, size = UDim2.new(1, 0, 0, fieldH + 2), onChange = function(m)
+		self.store:setConstraint(pid, "h", m)
+	end })
+	local _, setVDD = Widgets.dropdown({ options = vOpts, value = vm0, icon = Icons.constrainV, parent = conLeft, size = UDim2.new(1, 0, 0, fieldH + 2), onChange = function(m)
+		self.store:setConstraint(pid, "v", m)
+	end })
+	local padFrame, setPad = Widgets.constraintPad({ parent = conRow, h = hm0, v = vm0, onChange = function(axis, m)
+		self.store:setConstraint(pid, axis, m)
+	end })
+	padFrame.AnchorPoint = Vector2.new(1, 0.5)
+	padFrame.Position = UDim2.new(1, 0, 0.5, 0)
+	table.insert(self.updaters, function()
+		local hm, vm = self:_constraintModes(pid)
+		setHDD(hm)
+		setVDD(vm)
+		setPad(hm, vm)
+	end)
+
+	-- Rotation + flips. Figma is counter-clockwise-positive; Roblox is clockwise, so
+	-- the field shows/edits the negated value (and rotate-90° turns CCW like Figma).
+	subLabel("Rotation")
+	local rotRow = ctrlRow()
+	self:_axisField(rotRow, Icons.angle, function()
+		local nn = store:getNode(pid)
+		return -((nn and nn.props.Rotation) or 0)
+	end, function(t)
+		store:setPropCommit(pid, "Rotation", -Util.toNumber(t, 0))
+	end, { layoutOrder = 1, width = UDim2.new(1, -88, 0, fieldH), suffix = "°" })
+	Widgets.iconButton({ icon = Icons.rotate, parent = rotRow, layoutOrder = 2, size = fieldH, onClick = function()
+		local nn = store:getNode(pid)
+		if nn then
+			store:setPropCommit(pid, "Rotation", (nn.props.Rotation or 0) - 90)
+		end
+	end })
+	Widgets.iconButton({ icon = Icons.flipH, parent = rotRow, layoutOrder = 3, size = fieldH, onClick = function()
+		self.store:flipNode(pid, "h")
+	end })
+	Widgets.iconButton({ icon = Icons.flipV, parent = rotRow, layoutOrder = 4, size = fieldH, onClick = function()
+		self.store:flipNode(pid, "v")
+	end })
+
+	-- (Size + sizing modes are merged into the "Auto layout" section below.)
+
+	-- Arrange (z-order) ------------------------------------------------
+	local arrange = self:_section("Arrange", 2, false)
 	local _, arrControl = Widgets.row("Order", { parent = arrange.content, labelWidth = 64 })
 	local function arrBtn(icon, fn)
 		Widgets.iconButton({ icon = icon, parent = arrControl, onClick = fn, size = Theme.metrics.fieldH })
@@ -588,87 +1178,137 @@ function PropertiesPanel:_buildSingleSections(node)
 	arrBtn(Icons.arrangeUp, function() store:reorder(pid, 1) end)
 	arrBtn(Icons.arrangeFront, function() store:bringToFront(pid) end)
 
-	local _, alignControl = Widgets.row("Align", { parent = arrange.content, labelWidth = 64 })
-	local function alignBtn(icon, mode)
-		Widgets.iconButton({
-			icon = icon, parent = alignControl, size = Theme.metrics.fieldH,
-			onClick = function()
-				self:_align(pid, mode)
+	-- (Layout sizing / Flex is now the Width/Height "Fill" mode in the Auto layout section.)
+
+	-- Appearance: corner radius (auto-adds UICorner) + clip content.
+	local appearance = self:_section("Appearance", 5)
+	B.cornerField(appearance.content, "Corner")
+	if Document.canHaveChildren(node) then
+		B.checkField(appearance.content, "Clip content", function()
+			local n = store:getNode(pid)
+			return n and n.props.ClipsDescendants == true
+		end, function(v)
+			store:setPropCommit(pid, "ClipsDescendants", v)
+		end)
+	end
+
+	-- Fill: Figma-style type switch (Solid / Gradient / Image) with the matching
+	-- editor below. "Image" swaps the node to an image class (handled in the store).
+	if node.props.BackgroundColor3 ~= nil or node.className == "Frame" then
+		local fill = self:_section("Fill", 6)
+		local function fillType(): string
+			local n = store:getNode(pid)
+			if n and (n.className == "ImageLabel" or n.className == "ImageButton") then
+				return "image"
+			elseif store:getModifier(pid, "UIGradient") then
+				return "gradient"
+			end
+			return "solid"
+		end
+		local _, typeControl = Widgets.row("Type", { parent = fill.content, labelWidth = 64 })
+		local _, setType = Widgets.segmented({
+			parent = typeControl,
+			size = UDim2.new(1, 0, 1, 0),
+			value = fillType(),
+			options = {
+				{ value = "solid", text = "Solid" },
+				{ value = "gradient", text = "Gradient" },
+			},
+			onChange = function(t)
+				store:setFillType(pid, t)
 			end,
 		})
-	end
-	alignBtn(Icons.alignLeft, "left")
-	alignBtn(Icons.alignHCenter, "hcenter")
-	alignBtn(Icons.alignRight, "right")
-	alignBtn(Icons.alignTop, "top")
-	alignBtn(Icons.alignVCenter, "vcenter")
-	alignBtn(Icons.alignBottom, "bottom")
-
-	-- Fill -------------------------------------------------------------
-	if node.props.BackgroundColor3 ~= nil or node.className == "Frame" then
-		local fill = self:_section("Fill", nextOrder())
-		B.colorField(fill.content, "Color", "BackgroundColor3")
-		B.sliderField(fill.content, "Opacity", "BackgroundTransparency", 0, 1, { step = 0.01 })
-		self:_modifierToggle(fill.content, pid, "UIGradient", "Gradient", function(mod)
-			-- Full ColorSequence editing is Phase 2; expose rotation + the two
-			-- endpoint colors of the default 2-stop gradient.
-			B.numField(fill.content, "Rotation", "Rotation", { targetId = mod.id })
-			self:_gradientStop(fill.content, mod.id, "From", 1)
-			self:_gradientStop(fill.content, mod.id, "To", 2)
+		table.insert(self.updaters, function()
+			setType(fillType())
 		end)
+
+		local active = fillType()
+		if active == "image" then
+			local _, control = Widgets.row("Asset", { parent = fill.content, labelWidth = 64 })
+			local box, ctrl = Widgets.textInput({
+				text = node.props.Image or "", placeholder = "rbxassetid://…", size = UDim2.new(1, 0, 1, 0),
+				onCommit = function(text)
+					store:setPropCommit(pid, "Image", text)
+				end,
+			})
+			box.Parent = control
+			table.insert(self.updaters, function()
+				local n = store:getNode(pid)
+				if n and not box:IsFocused() then
+					ctrl.set(n.props.Image or "")
+				end
+			end)
+			B.colorField(fill.content, "Tint", "ImageColor3")
+			B.opacityField(fill.content, "Opacity", "ImageTransparency")
+			B.dropdownField(fill.content, "Scale",
+				enumOptions(Enum.ScaleType, { "Stretch", "Fit", "Crop", "Tile" }), "ScaleType")
+		else
+			B.colorField(fill.content, "Color", "BackgroundColor3")
+			B.opacityField(fill.content, "Opacity", "BackgroundTransparency")
+			if active == "gradient" then
+				local mod = store:getModifier(pid, "UIGradient")
+				if mod then
+					B.numField(fill.content, "Rotation", "Rotation", { targetId = mod.id })
+					self:_gradientStop(fill.content, mod.id, "From", 1)
+					self:_gradientStop(fill.content, mod.id, "To", 2)
+				end
+			end
+		end
 	end
 
 	-- Stroke -----------------------------------------------------------
-	local strokeSection = self:_section("Stroke", nextOrder(), store:getModifier(pid, "UIStroke") ~= nil)
+	local strokeSection = self:_section("Stroke", 7, store:getModifier(pid, "UIStroke") ~= nil)
 	self:_modifierToggle(strokeSection.content, pid, "UIStroke", "Stroke", function(mod)
 		B.colorField(strokeSection.content, "Color", "Color", mod.id)
 		B.numField(strokeSection.content, "Thickness", "Thickness", { targetId = mod.id })
-		B.sliderField(strokeSection.content, "Opacity", "Transparency", 0, 1, { step = 0.01, targetId = mod.id })
-	end)
-
-	-- Corner -----------------------------------------------------------
-	local cornerSection = self:_section("Corner radius", nextOrder(), store:getModifier(pid, "UICorner") ~= nil)
-	self:_modifierToggle(cornerSection.content, pid, "UICorner", "Rounded", function(mod)
-		local function get()
-			local m = store:getNode(mod.id)
-			return m and m.props.CornerRadius or UDim.new(0, 0)
-		end
-		local _, control = Widgets.row("Radius px", { parent = cornerSection.content, labelWidth = 90 })
-		local box, ctrl = Widgets.textInput({
-			text = Util.fmt(get().Offset), align = Enum.TextXAlignment.Center, size = UDim2.new(1, 0, 1, 0),
-			onCommit = function(text)
-				store:setPropCommit(mod.id, "CornerRadius", UDim.new(get().Scale, Util.toNumber(text, get().Offset)))
-			end,
-		})
-		box.Parent = control
-		table.insert(self.updaters, function()
-			if not box:IsFocused() then
-				ctrl.set(Util.fmt(get().Offset))
-			end
-		end)
+		B.opacityField(strokeSection.content, "Opacity", "Transparency", { targetId = mod.id })
+		B.dropdownField(strokeSection.content, "Align",
+			enumOptions(Enum.ApplyStrokeMode, { "Border", "Contextual" }), "ApplyStrokeMode", { targetId = mod.id })
+		B.dropdownField(strokeSection.content, "Join",
+			enumOptions(Enum.LineJoinMode, { "Round", "Bevel", "Miter" }), "LineJoinMode", { targetId = mod.id })
 	end)
 
 	-- Text -------------------------------------------------------------
 	local inst = node.className
 	if inst == "TextLabel" or inst == "TextButton" or inst == "TextBox" then
-		local text = self:_section("Text", nextOrder())
+		local text = self:_section("Text", 8)
 		B.textField(text.content, "Text", "Text")
 		if inst == "TextBox" then
 			B.textField(text.content, "Hint", "PlaceholderText")
 		end
 		B.colorField(text.content, "Color", "TextColor3")
 		B.numField(text.content, "Size", "TextSize")
-		B.dropdownField(text.content, "Font", FONT_OPTIONS, "FontFace")
-		B.dropdownField(text.content, "Align X",
-			enumOptions(Enum.TextXAlignment, { "Left", "Center", "Right" }), "TextXAlignment")
-		B.dropdownField(text.content, "Align Y",
-			enumOptions(Enum.TextYAlignment, { "Top", "Center", "Bottom" }), "TextYAlignment")
-		B.checkField(text.content, "Wrapped", function()
-			local n = store:getNode(pid)
-			return n and n.props.TextWrapped == true
-		end, function(v)
-			store:setPropCommit(pid, "TextWrapped", v)
+		self:_fontControls(text.content, pid)
+		self:_enumIconRow(text.content, pid, "Align X", "TextXAlignment", {
+			{ icon = Icons.alignLeft, value = Enum.TextXAlignment.Left },
+			{ icon = Icons.alignHCenter, value = Enum.TextXAlignment.Center },
+			{ icon = Icons.alignRight, value = Enum.TextXAlignment.Right },
+		})
+		self:_enumIconRow(text.content, pid, "Align Y", "TextYAlignment", {
+			{ icon = Icons.alignTop, value = Enum.TextYAlignment.Top },
+			{ icon = Icons.alignVCenter, value = Enum.TextYAlignment.Center },
+			{ icon = Icons.alignBottom, value = Enum.TextYAlignment.Bottom },
+		})
+		-- Figma text resizing: Auto width / Auto height / Fixed (sets AutomaticSize + wrap).
+		local _, rsControl = Widgets.row("Resizing", { parent = text.content, labelWidth = 64 })
+		local _, setRS = Widgets.segmented({
+			parent = rsControl,
+			size = UDim2.new(1, 0, 1, 0),
+			value = self:_textSizingMode(pid),
+			options = {
+				{ value = "auto_width", text = "Auto W" },
+				{ value = "auto_height", text = "Auto H" },
+				{ value = "fixed", text = "Fixed" },
+			},
+			onChange = function(m)
+				store:setTextSizing(pid, m)
+			end,
+		})
+		table.insert(self.updaters, function()
+			setRS(self:_textSizingMode(pid))
 		end)
+		B.dropdownField(text.content, "Truncate",
+			enumOptions(Enum.TextTruncate, { "None", "AtEnd" }), "TextTruncate")
 		B.checkField(text.content, "Scaled", function()
 			local n = store:getNode(pid)
 			return n and n.props.TextScaled == true
@@ -677,83 +1317,174 @@ function PropertiesPanel:_buildSingleSections(node)
 		end)
 	end
 
-	-- Image ------------------------------------------------------------
-	if inst == "ImageLabel" or inst == "ImageButton" then
-		local image = self:_section("Image", nextOrder())
-		local _, control = Widgets.row("Asset", { parent = image.content, labelWidth = 64 })
-		local box, ctrl = Widgets.textInput({
-			text = node.props.Image or "", placeholder = "rbxassetid://…", size = UDim2.new(1, 0, 1, 0),
-			onCommit = function(text)
-				store:setPropCommit(pid, "Image", text)
+	-- (Image fill is handled inside the Fill section above.)
+
+	-- Layout (order 4): Size (Fixed/Hug/Fill per axis) + aspect ratio for every node;
+	-- flow + padding for containers. Titled "Auto layout" only when a flow is active.
+	local hasFlow = store:getModifier(pid, "UIListLayout") or store:getModifier(pid, "UIGridLayout")
+	local layoutSection = self:_section(hasFlow and "Auto layout" or "Layout", 4)
+	self:_dimRow(layoutSection.content, pid, "Width", "x")
+	self:_dimRow(layoutSection.content, pid, "Height", "y")
+	-- Aspect ratio: enabling auto-calculates the ratio from the current W/H.
+	B.checkField(layoutSection.content, "Aspect ratio", function()
+		return store:getModifier(pid, "UIAspectRatioConstraint") ~= nil
+	end, function(v)
+		if v then
+			local mod = store:ensureModifier(pid, "UIAspectRatioConstraint")
+			if mod then
+				local es = store:effectiveSize(pid)
+				store:setPropCommit(mod.id, "AspectRatio", (es.Y > 0) and Util.round(es.X / es.Y, 4) or 1)
+			end
+		else
+			store:removeModifier(pid, "UIAspectRatioConstraint")
+		end
+	end)
+	do
+		local amod = store:getModifier(pid, "UIAspectRatioConstraint")
+		if amod then
+			B.numField(layoutSection.content, "Ratio", "AspectRatio", { targetId = amod.id })
+		end
+	end
+	if Document.canHaveChildren(node) then
+		local function flowType(): string
+			if store:getModifier(pid, "UIGridLayout") then
+				return "grid"
+			end
+			local m = store:getModifier(pid, "UIListLayout")
+			if m then
+				return (m.props.FillDirection == Enum.FillDirection.Horizontal) and "horizontal" or "vertical"
+			end
+			return "none"
+		end
+		local ft = flowType()
+		local _, flowControl = Widgets.row("Flow", { parent = layoutSection.content, labelWidth = 64 })
+		local _, setFlow = Widgets.segmented({
+			parent = flowControl,
+			size = UDim2.new(1, 0, 1, 0),
+			value = ft,
+			options = {
+				{ value = "none", text = "None" },
+				{ value = "vertical", text = "V" },
+				{ value = "horizontal", text = "H" },
+				{ value = "grid", text = "Grid" },
+			},
+			onChange = function(f)
+				store:setLayoutFlow(pid, f)
 			end,
 		})
-		box.Parent = control
 		table.insert(self.updaters, function()
-			local n = store:getNode(pid)
-			if n and not box:IsFocused() then
-				ctrl.set(n.props.Image or "")
-			end
+			setFlow(flowType())
 		end)
-		B.colorField(image.content, "Tint", "ImageColor3")
-		B.sliderField(image.content, "Opacity", "ImageTransparency", 0, 1, { step = 0.01 })
-		B.dropdownField(image.content, "Scale",
-			enumOptions(Enum.ScaleType, { "Stretch", "Fit", "Crop", "Tile" }), "ScaleType")
-	end
 
-	-- Auto layout & padding (containers) -------------------------------
-	if Document.canHaveChildren(node) then
-		local layoutSection = self:_section("Auto layout", nextOrder(), store:getModifier(pid, "UIListLayout") ~= nil)
-		self:_modifierToggle(layoutSection.content, pid, "UIListLayout", "List", function(mod)
-			B.dropdownField(layoutSection.content, "Direction",
-				enumOptions(Enum.FillDirection, { "Vertical", "Horizontal" }), "FillDirection", { targetId = mod.id })
-			B.dropdownField(layoutSection.content, "Align X",
-				enumOptions(Enum.HorizontalAlignment, { "Left", "Center", "Right" }), "HorizontalAlignment", { targetId = mod.id })
-			B.dropdownField(layoutSection.content, "Align Y",
-				enumOptions(Enum.VerticalAlignment, { "Top", "Center", "Bottom" }), "VerticalAlignment", { targetId = mod.id })
-			local function getPad()
+		if ft == "vertical" or ft == "horizontal" then
+			local mod = store:getModifier(pid, "UIListLayout")
+			local function curAlign()
+				local m = store:getNode(mod.id)
+				local h = (m and m.props.HorizontalAlignment) or Enum.HorizontalAlignment.Left
+				local v = (m and m.props.VerticalAlignment) or Enum.VerticalAlignment.Top
+				return h.Name, v.Name
+			end
+			local ah, av = curAlign()
+			local _, alignControl = Widgets.row("Align", { parent = layoutSection.content, labelWidth = 64, height = 58 })
+			local _, setGrid = Widgets.alignGrid({ parent = alignControl, h = ah, v = av, onChange = function(h, v)
+				store:setProps(mod.id, {
+					HorizontalAlignment = (Enum.HorizontalAlignment :: any)[h],
+					VerticalAlignment = (Enum.VerticalAlignment :: any)[v],
+				})
+			end })
+			table.insert(self.updaters, function()
+				setGrid(curAlign())
+			end)
+			if ft == "horizontal" then
+				B.checkField(layoutSection.content, "Wrap", function()
+					local m = store:getNode(mod.id)
+					return m and m.props.Wraps == true
+				end, function(v)
+					store:setPropCommit(mod.id, "Wraps", v)
+				end)
+			end
+			local function getGap()
 				local m = store:getNode(mod.id)
 				return m and m.props.Padding or UDim.new(0, 0)
 			end
 			local _, c = Widgets.row("Gap px", { parent = layoutSection.content, labelWidth = 64 })
 			local box, ctrl = Widgets.textInput({
-				text = Util.fmt(getPad().Offset), align = Enum.TextXAlignment.Center, size = UDim2.new(1, 0, 1, 0),
+				text = Util.fmt(getGap().Offset), align = Enum.TextXAlignment.Center, size = UDim2.new(1, 0, 1, 0),
 				onCommit = function(text)
-					store:setPropCommit(mod.id, "Padding", UDim.new(0, Util.toNumber(text, getPad().Offset)))
+					store:setPropCommit(mod.id, "Padding", UDim.new(0, Util.toNumber(text, getGap().Offset)))
 				end,
 			})
 			box.Parent = c
 			table.insert(self.updaters, function()
 				if not box:IsFocused() then
-					ctrl.set(Util.fmt(getPad().Offset))
+					ctrl.set(Util.fmt(getGap().Offset))
 				end
 			end)
-		end)
-
-		local padSection = self:_section("Padding", nextOrder(), store:getModifier(pid, "UIPadding") ~= nil)
-		self:_modifierToggle(padSection.content, pid, "UIPadding", "Padding", function(mod)
-			local function padField(label, propName)
+		elseif ft == "grid" then
+			local mod = store:getModifier(pid, "UIGridLayout")
+			-- Cell size + gap as px (offset), keeping any scale.
+			local function gridUDim2(label, prop)
 				local function get()
 					local m = store:getNode(mod.id)
-					return m and m.props[propName] or UDim.new(0, 0)
+					return (m and m.props[prop]) or UDim2.new()
 				end
-				local _, c = Widgets.row(label, { parent = padSection.content, labelWidth = 64 })
-				local box, ctrl = Widgets.textInput({
-					text = Util.fmt(get().Offset), align = Enum.TextXAlignment.Center, size = UDim2.new(1, 0, 1, 0),
-					onCommit = function(text)
-						store:setPropCommit(mod.id, propName, UDim.new(0, Util.toNumber(text, get().Offset)))
-					end,
-				})
-				box.Parent = c
-				table.insert(self.updaters, function()
-					if not box:IsFocused() then
-						ctrl.set(Util.fmt(get().Offset))
-					end
-				end)
+				local _, control = Widgets.row(label, { parent = layoutSection.content, labelWidth = 64 })
+				local function axis(isX)
+					local b2, c2 = Widgets.textInput({
+						text = Util.fmt(isX and get().X.Offset or get().Y.Offset),
+						align = Enum.TextXAlignment.Center, size = UDim2.new(0.5, -2, 1, 0),
+						onCommit = function(t)
+							local ud = get()
+							local n = Util.toNumber(t, isX and ud.X.Offset or ud.Y.Offset)
+							store:setPropCommit(mod.id, prop, isX and UDim2.new(ud.X.Scale, n, ud.Y.Scale, ud.Y.Offset)
+								or UDim2.new(ud.X.Scale, ud.X.Offset, ud.Y.Scale, n))
+						end,
+					})
+					b2.Parent = control
+					table.insert(self.updaters, function()
+						if not b2:IsFocused() then
+							c2.set(Util.fmt(isX and get().X.Offset or get().Y.Offset))
+						end
+					end)
+				end
+				axis(true)
+				axis(false)
 			end
-			padField("Top", "PaddingTop")
-			padField("Bottom", "PaddingBottom")
-			padField("Left", "PaddingLeft")
-			padField("Right", "PaddingRight")
+			gridUDim2("Cell size", "CellSize")
+			gridUDim2("Cell gap", "CellPadding")
+			B.dropdownField(layoutSection.content, "Fill dir",
+				enumOptions(Enum.FillDirection, { "Horizontal", "Vertical" }), "FillDirection", { targetId = mod.id })
+			B.dropdownField(layoutSection.content, "Start",
+				enumOptions(Enum.StartCorner, { "TopLeft", "TopRight", "BottomLeft", "BottomRight" }), "StartCorner", { targetId = mod.id })
+			B.dropdownField(layoutSection.content, "Align X",
+				enumOptions(Enum.HorizontalAlignment, { "Left", "Center", "Right" }), "HorizontalAlignment", { targetId = mod.id })
+			B.dropdownField(layoutSection.content, "Align Y",
+				enumOptions(Enum.VerticalAlignment, { "Top", "Center", "Bottom" }), "VerticalAlignment", { targetId = mod.id })
+		end
+
+		-- Padding (simple X/Y + expandable per-side 2×2; auto-manages UIPadding).
+		self:_paddingControls(layoutSection.content, pid)
+	end
+
+	-- Advanced: the raw scale+offset behind the Figma-style px fields, plus extra
+	-- Roblox properties not surfaced elsewhere ("expose everything").
+	local advanced = self:_section("Advanced", 9, false)
+	B.udim2Field(advanced.content, "Position", "Position")
+	B.udim2Field(advanced.content, "Size", "Size")
+	B.vector2Field(advanced.content, "Anchor", "AnchorPoint")
+	B.numField(advanced.content, "Border px", "BorderSizePixel")
+	B.checkField(advanced.content, "Clip", function()
+		local n = store:getNode(pid)
+		return n and n.props.ClipsDescendants == true
+	end, function(v)
+		store:setPropCommit(pid, "ClipsDescendants", v)
+	end)
+	if node.className == "TextButton" or node.className == "ImageButton" then
+		B.checkField(advanced.content, "Auto color", function()
+			local n = store:getNode(pid)
+			return n and n.props.AutoButtonColor == true
+		end, function(v)
+			store:setPropCommit(pid, "AutoButtonColor", v)
 		end)
 	end
 end
@@ -795,37 +1526,110 @@ function PropertiesPanel:_gradientStop(parent, modId, label, index)
 	end)
 end
 
+-- Font family + weight as two dropdowns. FontFace is a Font; family is its asset
+-- string, recombined with the weight (and existing style) on change.
+function PropertiesPanel:_fontControls(parent, pid)
+	local store = self.store
+	local function getFace(): Font
+		local n = store:getNode(pid)
+		local f = n and n.props.FontFace
+		if typeof(f) == "Font" then
+			return f
+		end
+		return Font.fromEnum(Enum.Font.Gotham)
+	end
+	local _, famControl = Widgets.row("Font", { parent = parent, labelWidth = 64 })
+	local _, setFam = Widgets.dropdown({
+		options = FONT_FAMILY_OPTIONS,
+		value = getFace().Family,
+		parent = famControl,
+		size = UDim2.new(1, 0, 1, 0),
+		onChange = function(family)
+			local cur = getFace()
+			store:setPropCommit(pid, "FontFace", Font.new(family, cur.Weight, cur.Style))
+		end,
+	})
+	table.insert(self.updaters, function()
+		setFam(getFace().Family)
+	end)
+	local _, wControl = Widgets.row("Weight", { parent = parent, labelWidth = 64 })
+	local _, setW = Widgets.dropdown({
+		options = WEIGHT_OPTIONS,
+		value = getFace().Weight,
+		parent = wControl,
+		size = UDim2.new(1, 0, 1, 0),
+		onChange = function(weight)
+			local cur = getFace()
+			store:setPropCommit(pid, "FontFace", Font.new(cur.Family, weight, cur.Style))
+		end,
+	})
+	table.insert(self.updaters, function()
+		setW(getFace().Weight)
+	end)
+end
+
+-- A row of mutually-exclusive icon toggles bound to an enum prop. items =
+-- { { icon, value } }; the active button reflects the current value.
+function PropertiesPanel:_enumIconRow(parent, pid, label, propName, items)
+	local store = self.store
+	local function get()
+		local n = store:getNode(pid)
+		return n and n.props[propName]
+	end
+	local _, control = Widgets.row(label, { parent = parent, labelWidth = 64 })
+	local refreshers = {}
+	for _, it in ipairs(items) do
+		local _, refresh = Widgets.iconButton({
+			icon = it.icon,
+			parent = control,
+			size = Theme.metrics.fieldH,
+			active = get() == it.value,
+			onClick = function()
+				store:setPropCommit(pid, propName, it.value)
+			end,
+		})
+		table.insert(refreshers, { refresh = refresh, value = it.value })
+	end
+	table.insert(self.updaters, function()
+		local v = get()
+		for _, r in ipairs(refreshers) do
+			r.refresh(v == r.value)
+		end
+	end)
+end
+
+-- One-shot align: move the object to the parent edge/center by adjusting the
+-- Position OFFSET only (keeps AnchorPoint + Scale, so it does NOT turn into a
+-- constraint — that's the Constraints control's job). Pure placement, like Figma.
 function PropertiesPanel:_align(pid, mode)
 	local store = self.store
-	store:action(function()
-		local n = store:getNode(pid)
-		if not n then
-			return
-		end
-		local pos = n.props.Position or UDim2.new()
-		local anc = n.props.AnchorPoint or Vector2.new(0, 0)
-		if mode == "left" then
-			anc = Vector2.new(0, anc.Y)
-			pos = UDim2.new(0, 0, pos.Y.Scale, pos.Y.Offset)
-		elseif mode == "hcenter" then
-			anc = Vector2.new(0.5, anc.Y)
-			pos = UDim2.new(0.5, 0, pos.Y.Scale, pos.Y.Offset)
-		elseif mode == "right" then
-			anc = Vector2.new(1, anc.Y)
-			pos = UDim2.new(1, 0, pos.Y.Scale, pos.Y.Offset)
-		elseif mode == "top" then
-			anc = Vector2.new(anc.X, 0)
-			pos = UDim2.new(pos.X.Scale, pos.X.Offset, 0, 0)
-		elseif mode == "vcenter" then
-			anc = Vector2.new(anc.X, 0.5)
-			pos = UDim2.new(pos.X.Scale, pos.X.Offset, 0.5, 0)
-		elseif mode == "bottom" then
-			anc = Vector2.new(anc.X, 1)
-			pos = UDim2.new(pos.X.Scale, pos.X.Offset, 1, 0)
-		end
-		n.props.AnchorPoint = anc
-		n.props.Position = pos
-	end)
+	local n = store:getNode(pid)
+	if not n then
+		return
+	end
+	local pd = self:_parentDesignSize(pid)
+	local ds = self:_designSize(pid)
+	local tl = Document.designTopLeft(store.document, pid)
+	local pos = n.props.Position or UDim2.new()
+	local anc = n.props.AnchorPoint or Vector2.new(0, 0)
+	local newLeft, newTop = tl.X, tl.Y
+	if mode == "left" then
+		newLeft = 0
+	elseif mode == "hcenter" then
+		newLeft = (pd.X - ds.X) / 2
+	elseif mode == "right" then
+		newLeft = pd.X - ds.X
+	elseif mode == "top" then
+		newTop = 0
+	elseif mode == "vcenter" then
+		newTop = (pd.Y - ds.Y) / 2
+	elseif mode == "bottom" then
+		newTop = pd.Y - ds.Y
+	end
+	-- Convert the target top-left to a Position offset, preserving Scale + Anchor.
+	local offX = newLeft + anc.X * ds.X - pd.X * pos.X.Scale
+	local offY = newTop + anc.Y * ds.Y - pd.Y * pos.Y.Scale
+	store:setPropCommit(pid, "Position", UDim2.new(pos.X.Scale, Util.round(offX), pos.Y.Scale, Util.round(offY)))
 end
 
 function PropertiesPanel:destroy()

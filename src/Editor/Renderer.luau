@@ -19,6 +19,28 @@ function Renderer:getInstance(id: string): Instance?
 	return self.idMap[id]
 end
 
+-- Cheap live update of a single node's transform (no full re-render, no pcall).
+-- Used during canvas drags so moving/resizing one element doesn't reconcile the
+-- whole tree every frame.
+function Renderer:applyTransform(node)
+	local inst = self.idMap[node.id]
+	if inst and inst:IsA("GuiObject") then
+		local p = node.props
+		if p.Position ~= nil then
+			inst.Position = p.Position
+		end
+		if p.Size ~= nil then
+			inst.Size = p.Size
+		end
+		if p.Rotation ~= nil then
+			inst.Rotation = p.Rotation
+		end
+		if p.AnchorPoint ~= nil then
+			inst.AnchorPoint = p.AnchorPoint
+		end
+	end
+end
+
 local function applyProps(inst: Instance, props: { [string]: any })
 	for key, value in pairs(props) do
 		pcall(function()
@@ -42,10 +64,25 @@ local function makeInert(inst: Instance)
 	end
 end
 
+-- Drop a node's whole subtree from idMap. Used when a className change forces the
+-- instance to be recreated: destroying it also destroys (and LOCKS the Parent of)
+-- every descendant instance, so the stale idMap entries must be cleared or the next
+-- reconcile pass would try to reuse a destroyed child and hit "Parent is locked".
+function Renderer:_forgetSubtree(node)
+	for _, child in ipairs(node.children) do
+		self:_forgetSubtree(child)
+	end
+	self.idMap[node.id] = nil
+end
+
 function Renderer:_reconcile(node, parentInstance: Instance, index: number, live: { [string]: boolean })
 	local inst = self.idMap[node.id]
 	if not inst or inst.ClassName ~= node.className then
 		if inst then
+			-- Forget the children first: Destroy() will take them with it.
+			for _, child in ipairs(node.children) do
+				self:_forgetSubtree(child)
+			end
 			inst:Destroy()
 		end
 		inst = Instance.new(node.className)
@@ -78,7 +115,9 @@ function Renderer:render(document)
 		self.artboard.BackgroundColor3 = document.props.BackgroundColor3
 	end
 	self.artboard.BackgroundTransparency = document.props.BackgroundTransparency or 0
-	self.artboard.ClipsDescendants = document.props.ClipsDescendants ~= false
+	-- Don't clip by default: a ScreenGui doesn't clip, and you should be able to place
+	-- objects outside the screen rect and still see them (only the viewport clips).
+	self.artboard.ClipsDescendants = document.props.ClipsDescendants == true
 
 	for i, child in ipairs(document.children) do
 		self:_reconcile(child, self.artboard, i, live)

@@ -205,6 +205,87 @@ function Icons.aspect(color)
 	return c
 end
 
+function Icons.flex(color)
+	-- a double-headed arrow, reading as "fill / stretch to fit"
+	local c = host()
+	seg(c, color, 0.5, 0.5, 0.6, 0)
+	seg(c, color, 0.26, 0.4, 0.18, 45)
+	seg(c, color, 0.26, 0.6, 0.18, -45)
+	seg(c, color, 0.74, 0.4, 0.18, -45)
+	seg(c, color, 0.74, 0.6, 0.18, 45)
+	return c
+end
+
+-- Position / constraints / rotation icons --------------------------------
+
+function Icons.angle(color)
+	-- an "∟" angle mark for the rotation field
+	local c = host()
+	seg(c, color, 0.34, 0.52, 0.5, 90)
+	seg(c, color, 0.56, 0.74, 0.5, 0)
+	seg(c, color, 0.58, 0.42, 0.34, -38)
+	return c
+end
+
+function Icons.rotate(color)
+	local c = host()
+	ring(c, color, 0.5, 0.52, 0.62)
+	seg(c, color, 0.74, 0.26, 0.16, 20)
+	seg(c, color, 0.84, 0.36, 0.16, 100)
+	return c
+end
+
+function Icons.flipH(color)
+	local c = host()
+	seg(c, color, 0.5, 0.5, 0.74, 90) -- center axis
+	seg(c, color, 0.28, 0.42, 0.2, 52)
+	seg(c, color, 0.28, 0.58, 0.2, -52)
+	seg(c, color, 0.72, 0.42, 0.2, -52)
+	seg(c, color, 0.72, 0.58, 0.2, 52)
+	return c
+end
+
+function Icons.flipV(color)
+	local c = host()
+	seg(c, color, 0.5, 0.5, 0.74, 0) -- center axis
+	seg(c, color, 0.42, 0.28, 0.2, 38)
+	seg(c, color, 0.58, 0.28, 0.2, -38)
+	seg(c, color, 0.42, 0.72, 0.2, -38)
+	seg(c, color, 0.58, 0.72, 0.2, 38)
+	return c
+end
+
+function Icons.distribute(color)
+	local c = host()
+	seg(c, color, 0.5, 0.24, 0.82, 0, 2.4)
+	seg(c, color, 0.5, 0.5, 0.82, 0, 2.4)
+	seg(c, color, 0.5, 0.76, 0.82, 0, 2.4)
+	return c
+end
+
+function Icons.constrainH(color)
+	local c = host()
+	seg(c, color, 0.2, 0.5, 0.5, 90, 2)
+	seg(c, color, 0.8, 0.5, 0.5, 90, 2)
+	seg(c, color, 0.5, 0.5, 0.56, 0)
+	return c
+end
+
+function Icons.constrainV(color)
+	local c = host()
+	seg(c, color, 0.5, 0.2, 0.5, 0, 2)
+	seg(c, color, 0.5, 0.8, 0.5, 0, 2)
+	seg(c, color, 0.5, 0.5, 0.56, 90)
+	return c
+end
+
+function Icons.absolute(color)
+	local c = host()
+	outline(c, color, 0.5, 0.5, 0.78, 0.78, 2)
+	dot(c, color, 0.5, 0.5, 0.22)
+	return c
+end
+
 -- UI icons ---------------------------------------------------------------
 
 function Icons.chevronRight(color)
@@ -410,6 +491,18 @@ function Icons.hand(color)
 	seg(c, color, 0.38, 0.32, 0.26, 90) -- fingers
 	seg(c, color, 0.5, 0.28, 0.32, 90)
 	seg(c, color, 0.62, 0.32, 0.26, 90)
+	return c
+end
+
+function Icons.help(color)
+	local c = host()
+	ring(c, color, 0.5, 0.5, 0.92) -- enclosing circle
+	-- a small "?" : top hook + stem + dot
+	seg(c, color, 0.5, 0.3, 0.28, 0) -- top of the hook
+	seg(c, color, 0.64, 0.37, 0.16, 90) -- right down-stroke
+	seg(c, color, 0.5, 0.47, 0.16, 0) -- inward
+	seg(c, color, 0.5, 0.54, 0.1, 90) -- stem
+	dot(c, color, 0.5, 0.7, 0.09) -- the dot
 	return c
 end
 

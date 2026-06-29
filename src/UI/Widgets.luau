@@ -111,7 +111,21 @@ function Widgets.popup(trigger: GuiObject, width: number, height: number, builde
 	local function close()
 		Widgets.closePopups()
 	end
-	backdrop.MouseButton1Click:Connect(close)
+	-- Close only on a press that lands OUTSIDE the panel. The panel is Active, so any
+	-- click on it is sunk and never reaches the backdrop — only true outside clicks do.
+	-- A short open guard ignores the very first input, so the same physical click that
+	-- opened the popup can't immediately close it (the old "closes right after click").
+	local openedAt = os.clock()
+	backdrop.InputBegan:Connect(function(input)
+		if os.clock() - openedAt < 0.15 then
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.MouseButton1
+			or input.UserInputType == Enum.UserInputType.MouseButton2
+		then
+			close()
+		end
+	end)
 	builder(panel, close)
 	return panel, close
 end
@@ -241,6 +255,243 @@ function Widgets.contextMenu(items, absX: number, absY: number)
 		end
 	end
 	return panel, close
+end
+
+-- A centered modal with a title, message and 1-3 buttons. buttons = { {text,
+-- primary?, onClick} }. Dismisses on any button (and on backdrop click = first
+-- non-primary / last button as cancel).
+function Widgets.dialog(opts)
+	Widgets.closePopups()
+	if not overlay then
+		return
+	end
+	local pal = Theme.palette()
+	local backdrop = Create("TextButton", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = Color3.new(0, 0, 0),
+		BackgroundTransparency = 0.45,
+		Text = "",
+		AutoButtonColor = false,
+		ZIndex = 600,
+		Parent = overlay,
+	})
+	activePopup = backdrop
+	local function close()
+		Widgets.closePopups()
+	end
+
+	local buttons = opts.buttons or {}
+	local panel = Create("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(300, 138),
+		BackgroundColor3 = pal.panelBg,
+		Active = true,
+		ZIndex = 601,
+		Parent = backdrop,
+		Children = { Widgets.corner(8), Widgets.stroke(pal.border, 1), Widgets.padding(16) },
+	})
+	Create("TextLabel", {
+		Text = opts.title or "",
+		BackgroundTransparency = 1,
+		FontFace = Theme.font.bold,
+		TextSize = 14,
+		TextColor3 = pal.text,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Size = UDim2.new(1, 0, 0, 20),
+		ZIndex = 602,
+		Parent = panel,
+	})
+	Create("TextLabel", {
+		Text = opts.message or "",
+		BackgroundTransparency = 1,
+		FontFace = Theme.font.regular,
+		TextSize = 12,
+		TextColor3 = pal.subText,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		TextWrapped = true,
+		Position = UDim2.fromOffset(0, 24),
+		Size = UDim2.new(1, 0, 0, 48),
+		ZIndex = 602,
+		Parent = panel,
+	})
+	local row = Create("Frame", {
+		BackgroundTransparency = 1,
+		AnchorPoint = Vector2.new(1, 1),
+		Position = UDim2.fromScale(1, 1),
+		Size = UDim2.new(1, 0, 0, Theme.metrics.fieldH + 6),
+		ZIndex = 602,
+		Parent = panel,
+		Children = {
+			Create("UIListLayout", {
+				FillDirection = Enum.FillDirection.Horizontal,
+				HorizontalAlignment = Enum.HorizontalAlignment.Right,
+				VerticalAlignment = Enum.VerticalAlignment.Center,
+				Padding = UDim.new(0, 6),
+				SortOrder = Enum.SortOrder.LayoutOrder,
+			}),
+		},
+	})
+	for i, b in ipairs(buttons) do
+		Widgets.button({
+			text = b.text,
+			primary = b.primary,
+			parent = row,
+			layoutOrder = i,
+			size = UDim2.fromOffset(110, Theme.metrics.fieldH + 4),
+			onClick = function()
+				close()
+				if b.onClick then
+					b.onClick()
+				end
+			end,
+		})
+	end
+	backdrop.MouseButton1Click:Connect(close)
+	return panel
+end
+
+-- A taller, scrollable info modal — used by the shortcuts/help panel. opts = {
+--   title, footer?, sections = { { heading, rows = { { left, right } } } } }.
+-- Closes on the Close button or a backdrop click.
+function Widgets.helpModal(opts)
+	Widgets.closePopups()
+	if not overlay then
+		return
+	end
+	local pal = Theme.palette()
+	local backdrop = Create("TextButton", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = Color3.new(0, 0, 0),
+		BackgroundTransparency = 0.45,
+		Text = "",
+		AutoButtonColor = false,
+		ZIndex = 600,
+		Parent = overlay,
+	})
+	activePopup = backdrop
+	local function close()
+		Widgets.closePopups()
+	end
+
+	local panel = Create("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(420, 460),
+		BackgroundColor3 = pal.panelBg,
+		Active = true,
+		ZIndex = 601,
+		Parent = backdrop,
+		Children = { Widgets.corner(8), Widgets.stroke(pal.border, 1) },
+	})
+	Create("TextLabel", {
+		Text = opts.title or "Keyboard shortcuts",
+		BackgroundTransparency = 1,
+		FontFace = Theme.font.bold,
+		TextSize = 15,
+		TextColor3 = pal.text,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Position = UDim2.fromOffset(16, 12),
+		Size = UDim2.new(1, -32, 0, 22),
+		ZIndex = 602,
+		Parent = panel,
+	})
+	if opts.footer then
+		Create("TextLabel", {
+			Text = opts.footer,
+			BackgroundTransparency = 1,
+			FontFace = Theme.font.regular,
+			TextSize = 11,
+			TextColor3 = pal.dimText,
+			TextXAlignment = Enum.TextXAlignment.Right,
+			AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.fromOffset(0, 14),
+			Size = UDim2.new(1, -16, 0, 18),
+			ZIndex = 602,
+			Parent = panel,
+		})
+	end
+
+	local scroller = Create("ScrollingFrame", {
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Active = true,
+		ScrollBarThickness = 6,
+		ScrollBarImageColor3 = pal.scrollbar,
+		CanvasSize = UDim2.fromScale(0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		Position = UDim2.fromOffset(16, 42),
+		Size = UDim2.new(1, -28, 1, -90),
+		ZIndex = 602,
+		Parent = panel,
+		Children = { Widgets.vlist(3), Widgets.padding({ right = 8, bottom = 6 }) },
+	})
+
+	local order = 0
+	local function nextOrder()
+		order += 1
+		return order
+	end
+	for _, section in ipairs(opts.sections or {}) do
+		Create("TextLabel", {
+			Text = string.upper(section.heading or ""),
+			BackgroundTransparency = 1,
+			FontFace = Theme.font.bold,
+			TextSize = 11,
+			TextColor3 = pal.subText,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			Size = UDim2.new(1, 0, 0, 20),
+			LayoutOrder = nextOrder(),
+			ZIndex = 603,
+			Parent = scroller,
+		})
+		for _, r in ipairs(section.rows or {}) do
+			local row = Create("Frame", {
+				BackgroundTransparency = 1,
+				Size = UDim2.new(1, 0, 0, 18),
+				LayoutOrder = nextOrder(),
+				ZIndex = 603,
+				Parent = scroller,
+			})
+			Create("TextLabel", {
+				Text = r[1] or "",
+				BackgroundTransparency = 1,
+				FontFace = Theme.font.medium,
+				TextSize = 12,
+				TextColor3 = pal.text,
+				TextXAlignment = Enum.TextXAlignment.Left,
+				Size = UDim2.new(0.42, 0, 1, 0),
+				ZIndex = 603,
+				Parent = row,
+			})
+			Create("TextLabel", {
+				Text = r[2] or "",
+				BackgroundTransparency = 1,
+				FontFace = Theme.font.regular,
+				TextSize = 12,
+				TextColor3 = pal.subText,
+				TextXAlignment = Enum.TextXAlignment.Left,
+				Position = UDim2.fromScale(0.42, 0),
+				Size = UDim2.new(0.58, 0, 1, 0),
+				ZIndex = 603,
+				Parent = row,
+			})
+		end
+	end
+
+	local closeBtn = Widgets.button({
+		text = "Close",
+		primary = true,
+		parent = panel,
+		size = UDim2.fromOffset(90, Theme.metrics.fieldH + 4),
+		onClick = close,
+	})
+	closeBtn.AnchorPoint = Vector2.new(1, 1)
+	closeBtn.Position = UDim2.new(1, -16, 1, -12)
+	closeBtn.ZIndex = 603
+	backdrop.MouseButton1Click:Connect(close)
+	return panel
 end
 
 -- Text -------------------------------------------------------------------
@@ -491,6 +742,19 @@ function Widgets.dropdown(opts)
 		chev.Position = UDim2.new(1, 0, 0.5, 0)
 		chev.Parent = btn
 	end
+	-- Optional leading icon (e.g. the constraint axis glyph), shifts the value text.
+	if opts.icon then
+		local ic = opts.icon(pal.subText)
+		ic.Size = UDim2.fromOffset(13, 13)
+		ic.AnchorPoint = Vector2.new(0, 0.5)
+		ic.Position = UDim2.new(0, 0, 0.5, 0)
+		ic.Parent = btn
+		local lbl = btn:FindFirstChild("Value") :: TextLabel
+		if lbl then
+			lbl.Position = UDim2.fromOffset(18, 0)
+			lbl.Size = UDim2.new(1, -32, 1, 0)
+		end
+	end
 
 	local function set(value)
 		current = value
@@ -528,6 +792,7 @@ function Widgets.dropdown(opts)
 					Size = UDim2.new(1, 0, 0, rowH),
 					LayoutOrder = i,
 					ZIndex = 503,
+					Parent = scroller, -- was missing: options were created but never shown
 					Children = { Widgets.corner(4), Widgets.padding({ left = 6 }) },
 				})
 				item.MouseEnter:Connect(function()
@@ -551,6 +816,245 @@ function Widgets.dropdown(opts)
 		btn.Parent = opts.parent
 	end
 	return btn, set
+end
+
+-- Segmented control: a pill of mutually-exclusive options laid out horizontally,
+-- one active. options = { { value, text } }. Returns (frame, setValue).
+function Widgets.segmented(opts)
+	opts = opts or {}
+	local pal = Theme.palette()
+	local options = opts.options or {}
+	local current = opts.value
+	local buttons = {}
+
+	local frame = Create("Frame", {
+		BackgroundColor3 = pal.inputBg,
+		Size = opts.size or UDim2.new(1, 0, 0, Theme.metrics.fieldH),
+		LayoutOrder = opts.layoutOrder or 0,
+		Children = {
+			Widgets.corner(5),
+			Widgets.stroke(pal.inputBorder, 1),
+			Create("UIListLayout", {
+				FillDirection = Enum.FillDirection.Horizontal,
+				SortOrder = Enum.SortOrder.LayoutOrder,
+			}),
+		},
+	})
+
+	local function repaint()
+		for _, b in ipairs(buttons) do
+			local active = b.value == current
+			b.btn.BackgroundColor3 = active and pal.selected or pal.inputBg
+			b.btn.BackgroundTransparency = active and 0 or 1
+			b.btn.TextColor3 = active and pal.selectedText or pal.subText
+		end
+	end
+
+	local n = math.max(1, #options)
+	for i, o in ipairs(options) do
+		local btn = Create("TextButton", {
+			Text = o.text or tostring(o.value),
+			FontFace = Theme.font.medium,
+			TextSize = 12,
+			TextColor3 = pal.subText,
+			AutoButtonColor = false,
+			BackgroundColor3 = pal.inputBg,
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1 / n, 0, 1, 0),
+			LayoutOrder = i,
+			Parent = frame,
+			Children = { Widgets.corner(4) },
+		})
+		table.insert(buttons, { value = o.value, btn = btn })
+		btn.Activated:Connect(function()
+			current = o.value
+			repaint()
+			if opts.onChange then
+				opts.onChange(o.value)
+			end
+		end)
+	end
+	repaint()
+
+	local function set(value)
+		current = value
+		repaint()
+	end
+	if opts.parent then
+		frame.Parent = opts.parent
+	end
+	return frame, set
+end
+
+-- A 3x3 alignment picker (Figma auto-layout alignment). h ∈ Left/Center/Right,
+-- v ∈ Top/Center/Bottom (Enum *names*). onChange(h, v). Returns (frame, setValue).
+function Widgets.alignGrid(opts)
+	opts = opts or {}
+	local pal = Theme.palette()
+	local hNames = { "Left", "Center", "Right" }
+	local vNames = { "Top", "Center", "Bottom" }
+	local curH, curV = opts.h or "Left", opts.v or "Top"
+
+	local size = opts.size or 54
+	local frame = Create("Frame", {
+		BackgroundColor3 = pal.inputBg,
+		Size = UDim2.fromOffset(size, size),
+		LayoutOrder = opts.layoutOrder or 0,
+		Children = { Widgets.corner(5), Widgets.stroke(pal.inputBorder, 1) },
+	})
+
+	local cells = {}
+	local function repaint()
+		for _, cell in ipairs(cells) do
+			local active = cell.h == curH and cell.v == curV
+			cell.dot.BackgroundColor3 = active and pal.accent or pal.dimText
+			cell.dot.Size = active and UDim2.fromOffset(9, 9) or UDim2.fromOffset(4, 4)
+			cell.dot.BackgroundTransparency = active and 0 or 0.4
+		end
+	end
+
+	local pad = 6
+	local span = size - pad * 2
+	for r = 1, 3 do
+		for col = 1, 3 do
+			local cx = pad + (col - 0.5) * span / 3
+			local cy = pad + (r - 0.5) * span / 3
+			local btn = Create("TextButton", {
+				Text = "",
+				AutoButtonColor = false,
+				BackgroundTransparency = 1,
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = UDim2.fromOffset(cx, cy),
+				Size = UDim2.fromOffset(span / 3, span / 3),
+				Parent = frame,
+			})
+			local dot = Create("Frame", {
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = UDim2.fromScale(0.5, 0.5),
+				Size = UDim2.fromOffset(4, 4),
+				BackgroundColor3 = pal.dimText,
+				BackgroundTransparency = 0.4,
+				BorderSizePixel = 0,
+				Parent = btn,
+				Children = { Widgets.corner(99) },
+			})
+			local h, v = hNames[col], vNames[r]
+			table.insert(cells, { h = h, v = v, dot = dot })
+			btn.Activated:Connect(function()
+				curH, curV = h, v
+				repaint()
+				if opts.onChange then
+					opts.onChange(h, v)
+				end
+			end)
+		end
+	end
+	repaint()
+
+	local function set(h, v)
+		curH, curV = h or curH, v or curV
+		repaint()
+	end
+	if opts.parent then
+		frame.Parent = opts.parent
+	end
+	return frame, set
+end
+
+-- The Figma constraint pad: a box with four edge "pins". Clicking a pin toggles
+-- that edge; a single pinned edge = left/right/top/bottom, both = stretch, none =
+-- center. onChange(axis, mode) with axis "h"/"v". Returns (frame, setValue(h,v)).
+function Widgets.constraintPad(opts)
+	opts = opts or {}
+	local pal = Theme.palette()
+	local w, h = opts.width or 88, opts.height or 64
+	local boxW, boxH = 22, 16
+	local cx, cy = w / 2, h / 2
+
+	local frame = Create("Frame", {
+		BackgroundColor3 = pal.inputBg,
+		Size = UDim2.fromOffset(w, h),
+		LayoutOrder = opts.layoutOrder or 0,
+		Children = { Widgets.corner(5), Widgets.stroke(pal.inputBorder, 1) },
+	})
+	Create("Frame", { -- the "object" in the middle
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(boxW, boxH),
+		BackgroundColor3 = pal.subText,
+		BackgroundTransparency = 0.55,
+		BorderSizePixel = 0,
+		Parent = frame,
+		Children = { Widgets.corner(3) },
+	})
+
+	local state = { left = false, right = false, top = false, bottom = false }
+	local function applyModes(hMode, vMode)
+		state.left = hMode == "left" or hMode == "stretch"
+		state.right = hMode == "right" or hMode == "stretch"
+		state.top = vMode == "top" or vMode == "stretch"
+		state.bottom = vMode == "bottom" or vMode == "stretch"
+	end
+	applyModes(opts.h or "left", opts.v or "top")
+
+	local pins = {}
+	local function repaint()
+		for side, line in pairs(pins) do
+			line.BackgroundColor3 = state[side] and pal.accent or pal.dimText
+			line.BackgroundTransparency = state[side] and 0 or 0.45
+		end
+	end
+
+	-- side -> { line geometry, hit-zone geometry } (non-overlapping +-shaped zones)
+	local geom = {
+		left = { line = { 7, cy - 1, (cx - boxW / 2) - 9, 2 }, zone = { 0, cy - 12, cx - boxW / 2, 24 } },
+		right = { line = { cx + boxW / 2 + 2, cy - 1, (cx - boxW / 2) - 9, 2 }, zone = { cx + boxW / 2, cy - 12, cx - boxW / 2, 24 } },
+		top = { line = { cx - 1, 7, 2, (cy - boxH / 2) - 9 }, zone = { cx - 12, 0, 24, cy - boxH / 2 } },
+		bottom = { line = { cx - 1, cy + boxH / 2 + 2, 2, (cy - boxH / 2) - 9 }, zone = { cx - 12, cy + boxH / 2, 24, cy - boxH / 2 } },
+	}
+	for _, side in ipairs({ "left", "right", "top", "bottom" }) do
+		local g = geom[side]
+		local line = Create("Frame", {
+			Position = UDim2.fromOffset(g.line[1], g.line[2]),
+			Size = UDim2.fromOffset(g.line[3], g.line[4]),
+			BorderSizePixel = 0,
+			Parent = frame,
+			Children = { Widgets.corner(1) },
+		})
+		pins[side] = line
+		local zone = Create("TextButton", {
+			Text = "",
+			AutoButtonColor = false,
+			BackgroundTransparency = 1,
+			Position = UDim2.fromOffset(g.zone[1], g.zone[2]),
+			Size = UDim2.fromOffset(g.zone[3], g.zone[4]),
+			Parent = frame,
+		})
+		zone.Activated:Connect(function()
+			state[side] = not state[side]
+			local axis = (side == "left" or side == "right") and "h" or "v"
+			local mode
+			if axis == "h" then
+				mode = (state.left and state.right) and "stretch" or (state.left and "left") or (state.right and "right") or "center"
+			else
+				mode = (state.top and state.bottom) and "stretch" or (state.top and "top") or (state.bottom and "bottom") or "center"
+			end
+			repaint()
+			if opts.onChange then
+				opts.onChange(axis, mode)
+			end
+		end)
+	end
+	repaint()
+
+	local function set(hMode, vMode)
+		applyModes(hMode or "center", vMode or "center")
+		repaint()
+	end
+	if opts.parent then
+		frame.Parent = opts.parent
+	end
+	return frame, set
 end
 
 -- Horizontal slider. Returns (frame, setValue).
@@ -775,6 +1279,9 @@ function Widgets.scroller(opts)
 		BackgroundTransparency = opts.bgTransparency or 1,
 		BackgroundColor3 = opts.bg or pal.panelBg,
 		BorderSizePixel = 0,
+		-- Sink clicks so empty panel space never falls through to the canvas (which
+		-- would clear the selection).
+		Active = true,
 		ScrollBarThickness = 6,
 		ScrollBarImageColor3 = pal.scrollbar,
 		CanvasSize = UDim2.fromScale(0, 0),

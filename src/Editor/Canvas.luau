@@ -107,6 +107,9 @@ function Canvas.new(container: Instance, store)
 	self.renderer = Renderer.new(self.artboard)
 
 	self.hover = Create("Frame", { Name = "Hover", BackgroundTransparency = 1, Active = false, Size = UDim2.fromScale(1, 1), ZIndex = 18, Parent = self.viewport })
+	-- Handles for resizing the artboard (canvas) itself; only shown when nothing is
+	-- selected so they don't clash with the element selection handles.
+	self.canvasHandles = Create("Frame", { Name = "CanvasHandles", BackgroundTransparency = 1, Active = false, Size = UDim2.fromScale(1, 1), ZIndex = 19, Parent = self.viewport })
 	self.handles = Handles.new(self.viewport, store, self.renderer)
 	self.handles.canvas = self -- lets resize handles use snapping + guides
 	self.marquee = Create("Frame", { Name = "Marquee", BackgroundTransparency = 1, Active = false, Size = UDim2.fromScale(1, 1), ZIndex = 24, Parent = self.viewport })
@@ -136,11 +139,16 @@ function Canvas.new(container: Instance, store)
 			self.renderer:render(store.document)
 			self.handles:update()
 			self:_renderHover()
+			self:_renderCanvasHandles()
+			task.defer(function()
+				self:_measureSizes()
+			end)
 		elseif tag == "view" then
 			self:applyView()
 		elseif tag == "selection" then
 			self.handles:update()
 			self:_renderHover()
+			self:_renderCanvasHandles()
 		elseif tag == "hover" then
 			self:_renderHover()
 		end
@@ -170,7 +178,25 @@ function Canvas:applyView()
 	self.world.Position = UDim2.fromOffset(v.panX, v.panY)
 	self.uiscale.Scale = v.zoom
 	self.zoomLabel.Text = tostring(math.floor(v.zoom * 100 + 0.5)) .. "%"
-	self.handles:update()
+	-- Pan/zoom only moves the existing handles; reposition (cheap) instead of a full
+	-- rebuild so panning with a selection stays smooth.
+	self.handles:reposition()
+	-- Zoom/pan changes the element's AbsolutePosition/Size, so the hover outline
+	-- (drawn in widget-space offsets) must be re-laid-out too, not just the handles.
+	self:_renderHover()
+	-- Reposition (don't rebuild — would destroy a handle mid-drag) the canvas handles.
+	if self._cvRepos then
+		self._cvRepos()
+	else
+		self:_renderCanvasHandles()
+	end
+end
+
+-- The side panels float over the canvas; insets tell fitView how much of the
+-- viewport (left/right) is covered so content is centered in the visible gap.
+function Canvas:setInsets(left: number, right: number)
+	self._insetL = left or 0
+	self._insetR = right or 0
 end
 
 function Canvas:fitView()
@@ -179,13 +205,15 @@ function Canvas:fitView()
 	if vp.X <= 1 or vp.Y <= 1 then
 		return
 	end
+	local il, ir = self._insetL or 0, self._insetR or 0
+	local availW = math.max(1, vp.X - il - ir)
 	local margin = 48
-	local zoom = math.min((vp.X - margin) / cs.X, (vp.Y - margin) / cs.Y)
+	local zoom = math.min((availW - margin) / cs.X, (vp.Y - margin) / cs.Y)
 	zoom = Util.clamp(zoom, 0.05, 8)
 	self._didFit = true
 	self.store:setView({
 		zoom = zoom,
-		panX = (vp.X - cs.X * zoom) / 2,
+		panX = il + (availW - cs.X * zoom) / 2,
 		panY = (vp.Y - cs.Y * zoom) / 2,
 	})
 end
@@ -236,7 +264,18 @@ function Canvas:hitTest(px: number, py: number): string?
 			local inst = idMap[node.id]
 			if inst and inst:IsA("GuiObject") then
 				local ap, asz = inst.AbsolutePosition, inst.AbsoluteSize
-				if Util.pointInRect(px, py, ap.X, ap.Y, asz.X, asz.Y) then
+				-- For a rotated node, AbsolutePosition/Size are the un-rotated rect;
+				-- rotate the test point into that local frame before the rect test.
+				local tx, ty = px, py
+				local rot = node.props.Rotation or 0
+				if rot ~= 0 then
+					local cx, cy = ap.X + asz.X / 2, ap.Y + asz.Y / 2
+					local r = math.rad(-rot)
+					local c, s = math.cos(r), math.sin(r)
+					local ox, oy = px - cx, py - cy
+					tx, ty = cx + ox * c - oy * s, cy + ox * s + oy * c
+				end
+				if Util.pointInRect(tx, ty, ap.X, ap.Y, asz.X, asz.Y) then
 					result = node.id
 					return
 				end
@@ -266,8 +305,16 @@ end
 -- Compute the node a click would select under (px,py) and publish it as the
 -- store hover; the actual highlight is drawn by _renderHover (so hovering a row
 -- in the Layers panel highlights here too, and vice-versa).
+-- True if a widget-space x falls in a floating side-panel region. Used to ignore
+-- hover/clicks that land over a panel (belt-and-suspenders for input sinking).
+function Canvas:_overPanel(px: number): boolean
+	local rel = px - self.viewport.AbsolutePosition.X
+	local w = self.viewport.AbsoluteSize.X
+	return rel < (self._insetL or 0) or rel > w - (self._insetR or 0)
+end
+
 function Canvas:updateHover(px: number, py: number)
-	if Drag.isActive() then
+	if Drag.isActive() or self:_overPanel(px) then
 		self.store:setHover(nil)
 		return
 	end
@@ -289,10 +336,16 @@ function Canvas:_renderHover()
 	local inst = self.renderer:getInstance(id)
 	if inst and inst:IsA("GuiObject") then
 		local pal = Theme.palette()
+		local node = self.store:getNode(id)
+		local rot = (node and node.props.Rotation) or 0
+		-- AbsolutePosition/Size are the un-rotated rect; a centered+rotated frame
+		-- lines up with how the element renders.
 		local rectPos = inst.AbsolutePosition - self.viewport.AbsolutePosition
 		Create("Frame", {
-			Position = UDim2.fromOffset(rectPos.X, rectPos.Y),
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromOffset(rectPos.X + inst.AbsoluteSize.X / 2, rectPos.Y + inst.AbsoluteSize.Y / 2),
 			Size = UDim2.fromOffset(inst.AbsoluteSize.X, inst.AbsoluteSize.Y),
+			Rotation = rot,
 			BackgroundTransparency = 1,
 			Active = false,
 			ZIndex = 18,
@@ -300,6 +353,82 @@ function Canvas:_renderHover()
 			Children = { Widgets.stroke(pal.accent, 1.5) },
 		})
 	end
+end
+
+-- Artboard (canvas) resize handles on the right edge, bottom edge and bottom-right
+-- corner. Shown only when nothing is selected. Dragging changes the document's
+-- canvasSize; the top-left stays fixed so the view doesn't jump.
+function Canvas:_renderCanvasHandles()
+	self.canvasHandles:ClearAllChildren()
+	self._cvRepos = nil
+	if #self.store.selection > 0 then
+		return
+	end
+	local pal = Theme.palette()
+	local frames = {}
+	for _, kind in ipairs({ "r", "b", "br" }) do
+		local hs = Theme.metrics.handleSize
+		local handle = Create("TextButton", {
+			Text = "",
+			AutoButtonColor = false,
+			BackgroundColor3 = pal.canvasBg,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Size = UDim2.fromOffset(hs, hs),
+			ZIndex = 19,
+			Parent = self.canvasHandles,
+			Children = { Widgets.corner(2), Widgets.stroke(pal.subText, 1.5) },
+		})
+		table.insert(frames, { frame = handle, kind = kind })
+		self:_bindCanvasResize(handle, kind)
+	end
+	self._cvRepos = function()
+		local rp = self.artboard.AbsolutePosition - self.viewport.AbsolutePosition
+		local w, h = self.artboard.AbsoluteSize.X, self.artboard.AbsoluteSize.Y
+		for _, f in ipairs(frames) do
+			local px, py
+			if f.kind == "r" then
+				px, py = rp.X + w, rp.Y + h / 2
+			elseif f.kind == "b" then
+				px, py = rp.X + w / 2, rp.Y + h
+			else
+				px, py = rp.X + w, rp.Y + h
+			end
+			f.frame.Position = UDim2.fromOffset(px, py)
+		end
+	end
+	self._cvRepos()
+end
+
+function Canvas:_bindCanvasResize(handle, kind: string)
+	handle.InputBegan:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+			return
+		end
+		local store = self.store
+		local startSize = store:getCanvasSize()
+		local zoom = store.view.zoom
+		local startMouse = Vector2.new(input.Position.X, input.Position.Y)
+		local recorded = false
+		Drag.begin(input, function(pos)
+			local dx = (pos.X - startMouse.X) / zoom
+			local dy = (pos.Y - startMouse.Y) / zoom
+			if dx == 0 and dy == 0 then
+				return
+			end
+			if not recorded then
+				store:record() -- snapshot once on first move; the drag mutates quietly
+				recorded = true
+			end
+			local nw = (kind ~= "b") and math.max(32, startSize.X + dx) or startSize.X
+			local nh = (kind ~= "r") and math.max(32, startSize.Y + dy) or startSize.Y
+			store.document.canvasSize = Vector2.new(math.floor(nw + 0.5), math.floor(nh + 0.5))
+			self:applyView() -- resizes the world/artboard and repositions these handles
+		end, function()
+			if recorded then
+				store:flush() -- persist + refresh the inspector's canvas fields
+			end
+		end)
+	end)
 end
 
 -- Deepest container (canHaveChildren) whose rect holds the point, skipping any id
@@ -360,20 +489,33 @@ function Canvas:_drawReparentTarget(targetId: string?, skipParentId: string?)
 	end
 end
 
--- Snap references: the parent and visible sibling rects (abs px).
+-- Snap references: the parent and visible sibling rects (abs px), restricted to
+-- those on screen. Like Figma, snapping only considers objects in the current
+-- viewport ("viewsight") — this also keeps the candidate set small while panned in.
 function Canvas:_collectRefs(node)
 	local refs = {}
+	local vpPos = self.viewport.AbsolutePosition
+	local vpSize = self.viewport.AbsoluteSize
+	local function onScreen(r)
+		return intersects(r.x, r.y, r.w, r.h, vpPos.X, vpPos.Y, vpSize.X, vpSize.Y)
+	end
 	local _, parent = Document.find(self.store.document, node.id)
 	local parentInst = parent and self.renderer:getInstance(parent.id) or self.artboard
 	if parentInst then
-		table.insert(refs, rectOf(parentInst))
+		local pr = rectOf(parentInst)
+		if onScreen(pr) then
+			table.insert(refs, pr)
+		end
 	end
 	if parent then
 		for _, sib in ipairs(parent.children) do
 			if sib.id ~= node.id and not Document.isModifier(sib) and sib.props.Visible ~= false then
 				local inst = self.renderer:getInstance(sib.id)
 				if inst and inst:IsA("GuiObject") then
-					table.insert(refs, rectOf(inst))
+					local r = rectOf(inst)
+					if onScreen(r) then
+						table.insert(refs, r)
+					end
 				end
 			end
 		end
@@ -382,8 +524,10 @@ function Canvas:_collectRefs(node)
 end
 
 -- Write a node's Position from a target absolute top-left, keeping its existing
--- pixel offsets and AnchorPoint (zoom cancels: both sides are zoomed px).
-function Canvas:_setPositionAbs(id, absX, absY, absW, absH)
+-- pixel offsets and AnchorPoint (zoom cancels: both sides are zoomed px). When
+-- `live`, the value is written quietly and pushed straight to the rendered
+-- instance (no document emit) so a drag doesn't reconcile the whole tree.
+function Canvas:_setPositionAbs(id, absX, absY, absW, absH, live)
 	local node = self.store:getNode(id)
 	if not node then
 		return
@@ -393,12 +537,20 @@ function Canvas:_setPositionAbs(id, absX, absY, absW, absH)
 	local zoom = self.store.view.zoom
 	local pPos = parentInst.AbsolutePosition
 	local pSize = parentInst.AbsoluteSize
-	local px, py = math.max(1, pSize.X), math.max(1, pSize.Y)
 	local cur = node.props.Position or UDim2.new()
 	local anchor = node.props.AnchorPoint or Vector2.new(0, 0)
-	local psx = (absX - pPos.X - cur.X.Offset * zoom + anchor.X * absW) / px
-	local psy = (absY - pPos.Y - cur.Y.Offset * zoom + anchor.Y * absH) / py
-	self.store:setProp(id, "Position", UDim2.new(Util.round(psx, 4), cur.X.Offset, Util.round(psy, 4), cur.Y.Offset))
+	-- Keep the existing Position.Scale (it encodes the constraint pin: 0 = left,
+	-- 1 = right, .5 = center) and put the move into the Offset, so dragging never
+	-- reintroduces scale and breaks a Left/Right/Center constraint.
+	local offX = (absX - pPos.X - cur.X.Scale * pSize.X + anchor.X * absW) / zoom
+	local offY = (absY - pPos.Y - cur.Y.Scale * pSize.Y + anchor.Y * absH) / zoom
+	local value = UDim2.new(cur.X.Scale, Util.round(offX), cur.Y.Scale, Util.round(offY))
+	if live then
+		node.props.Position = value
+		self.renderer:applyTransform(node)
+	else
+		self.store:setProp(id, "Position", value)
+	end
 end
 
 -- Interactions -----------------------------------------------------------
@@ -470,17 +622,18 @@ function Canvas:_beginMove(startMouse: Vector2, input: InputObject)
 		end
 
 		for id, s in pairs(starts) do
-			self:_setPositionAbs(id, s.x + dx, s.y + dy, s.w, s.h)
+			self:_setPositionAbs(id, s.x + dx, s.y + dy, s.w, s.h, true)
 		end
 		self:drawGuides(guides)
 		-- Prospective reparent target (skip the node's current parent / the artboard).
 		self:_drawReparentTarget(self:_containerUnder(pos.X, pos.Y, exclude), startParentId)
-		self.handles:update()
+		self.handles:reposition()
 	end, function()
 		self:drawGuides({})
 		self.hover:ClearAllChildren()
 		if recorded then
 			self:_finishReparent(sel, lastPos, exclude)
+			self.store:flush() -- refresh layers + inspector after the quiet drag
 		end
 	end)
 end
@@ -628,6 +781,144 @@ function Canvas:_beginMarquee(startMouse: Vector2, additive: boolean, input: Inp
 	end)
 end
 
+-- Report every rendered node's size (design px) to the store so Hug/AutomaticSize
+-- nodes — whose stored Size is 0/min — can still be measured. Emits "measured" so
+-- the inspector refreshes its size fields (read-only; no document mutation).
+function Canvas:_measureSizes()
+	local zoom = math.max(0.001, self.store.view.zoom)
+	local changed = false
+	for id, inst in pairs(self.renderer.idMap) do
+		if inst:IsA("GuiObject") then
+			local sz = inst.AbsoluteSize / zoom
+			local prev = self.store._measured[id]
+			if not prev or (prev - sz).Magnitude > 0.5 then
+				changed = true
+			end
+			self.store:setMeasured(id, sz)
+		end
+	end
+	if changed then
+		self.store:_emit("measured")
+	end
+end
+
+-- Inline text editing: overlay a focused TextBox over the node and write its Text
+-- prop on blur. Matches the on-canvas size/zoom so it reads in place.
+function Canvas:_beginTextEdit(id: string)
+	local node = self.store:getNode(id)
+	local inst = self.renderer:getInstance(id)
+	if not node or not inst or not inst:IsA("GuiObject") then
+		return
+	end
+	local pal = Theme.palette()
+	local p = node.props
+	local rp = inst.AbsolutePosition - self.viewport.AbsolutePosition
+	-- A high-contrast editor overlay so the text being edited is clearly readable
+	-- regardless of the element's own colors: solid white box, dark text, accent ring,
+	-- and a minimum legible text size. Sits a little wider than the element.
+	local box = Create("TextBox", {
+		Text = p.Text or "",
+		FontFace = p.FontFace or Theme.font.regular,
+		TextSize = math.max(14, (p.TextSize or 18) * self.store.view.zoom),
+		TextColor3 = Color3.fromRGB(20, 22, 26),
+		TextXAlignment = p.TextXAlignment or Enum.TextXAlignment.Left,
+		TextYAlignment = p.TextYAlignment or Enum.TextYAlignment.Top,
+		TextWrapped = p.TextWrapped == true,
+		BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+		BackgroundTransparency = 0,
+		ClearTextOnFocus = false,
+		MultiLine = true,
+		Position = UDim2.fromOffset(rp.X - 4, rp.Y - 3),
+		Size = UDim2.fromOffset(math.max(120, inst.AbsoluteSize.X) + 8, math.max(28, inst.AbsoluteSize.Y) + 6),
+		ZIndex = 60,
+		Parent = self.viewport,
+		Children = {
+			Widgets.stroke(pal.accent, 2),
+			Widgets.corner(3),
+			Widgets.padding({ left = 4, right = 4, top = 2, bottom = 2 }),
+		},
+	})
+	box:CaptureFocus()
+	box.FocusLost:Connect(function()
+		self.store:setPropCommit(id, "Text", box.Text)
+		box:Destroy()
+	end)
+end
+
+-- Right-click menu on the canvas. Selects the object under the cursor (if not
+-- already selected), then shows actions wired to the store. Mirrors the Layers
+-- panel menu so both surfaces behave the same.
+function Canvas:_openContextMenu(pos: Vector2)
+	local store = self.store
+	local hit = self:hitTest(pos.X, pos.Y)
+	if hit then
+		local target = ctrlHeld() and hit or store:peekClick(hit)
+		if not store:isSelected(target) then
+			store:syncContextTo(target)
+			store:selectOnly(target)
+		end
+	else
+		store:clearSelection()
+	end
+
+	local hasSel = #store.selection > 0
+	local primary = store:primary()
+	local items = {
+		{ label = "Copy", shortcut = "Ctrl+C", enabled = hasSel, onClick = function()
+			store:copySelection()
+		end },
+		{ label = "Cut", shortcut = "Ctrl+X", enabled = hasSel, onClick = function()
+			store:cutSelection()
+		end },
+		{ label = "Paste", shortcut = "Ctrl+V", enabled = store:hasClipboard(), onClick = function()
+			store:paste()
+		end },
+		{ label = "Duplicate", shortcut = "Ctrl+D", enabled = hasSel, onClick = function()
+			store:duplicateSelection()
+		end },
+		{ divider = true },
+		{ label = "Copy properties", shortcut = "Ctrl+Alt+C", enabled = hasSel, onClick = function()
+			store:copyProperties()
+		end },
+		{ label = "Paste properties", shortcut = "Ctrl+Alt+V", enabled = store:hasPropertyClipboard() and hasSel, onClick = function()
+			store:pasteProperties()
+		end },
+		{ divider = true },
+		{ label = "Group", shortcut = "Ctrl+G", enabled = hasSel, onClick = function()
+			store:groupSelection()
+		end },
+		{ label = "Ungroup", shortcut = "Ctrl+Shift+G", enabled = hasSel, onClick = function()
+			store:ungroupSelection()
+		end },
+		{ label = "Bring to front", shortcut = "Ctrl+]", enabled = hasSel, onClick = function()
+			if primary then
+				store:bringToFront(primary.id)
+			end
+		end },
+		{ label = "Send to back", shortcut = "Ctrl+[", enabled = hasSel, onClick = function()
+			if primary then
+				store:sendToBack(primary.id)
+			end
+		end },
+		{ divider = true },
+		{ label = (primary and primary.locked) and "Unlock" or "Lock", enabled = hasSel, onClick = function()
+			if primary then
+				store:setLocked(primary.id, not primary.locked)
+			end
+		end },
+		{ label = (primary and primary.props.Visible == false) and "Show" or "Hide", enabled = hasSel, onClick = function()
+			if primary then
+				store:toggleVisible(primary.id)
+			end
+		end },
+		{ divider = true },
+		{ label = "Delete", shortcut = "Del", danger = true, enabled = hasSel, onClick = function()
+			store:deleteSelection()
+		end },
+	}
+	Widgets.contextMenu(items, pos.X, pos.Y)
+end
+
 function Canvas:_bindInput()
 	local store = self.store
 
@@ -642,6 +933,9 @@ function Canvas:_bindInput()
 		local pos = Vector2.new(input.Position.X, input.Position.Y)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 then
 			Widgets.closePopups()
+			if self:_overPanel(pos.X) then
+				return -- click landed over a floating side panel; don't touch the canvas
+			end
 			-- Space or Hand tool + left-drag pans (like the middle-mouse pan).
 			if spaceHeld() or store.tool == "hand" then
 				local v = store.view
@@ -668,6 +962,16 @@ function Canvas:_bindInput()
 				return
 			end
 
+			-- Double-click a text object edits its text inline on the canvas.
+			if isDouble and not ctrlHeld() then
+				local hn = store:getNode(hit)
+				if hn and (hn.className == "TextLabel" or hn.className == "TextButton" or hn.className == "TextBox") then
+					store:selectOnly(hit)
+					self:_beginTextEdit(hit)
+					return
+				end
+			end
+
 			local target
 			if ctrlHeld() then
 				target = hit -- deepest node
@@ -692,7 +996,22 @@ function Canvas:_bindInput()
 			if store:isSelected(target) then
 				self:_beginMove(pos, input)
 			end
-		elseif input.UserInputType == Enum.UserInputType.MouseButton2 or input.UserInputType == Enum.UserInputType.MouseButton3 then
+		elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
+			-- Right-drag pans; a right-click that doesn't move opens a context menu.
+			local v = store.view
+			local startPanX, startPanY = v.panX, v.panY
+			local moved = false
+			Drag.begin(input, function(p)
+				if (p - pos).Magnitude > 3 then
+					moved = true
+				end
+				store:setView({ panX = startPanX + (p.X - pos.X), panY = startPanY + (p.Y - pos.Y) })
+			end, function()
+				if not moved then
+					self:_openContextMenu(pos)
+				end
+			end)
+		elseif input.UserInputType == Enum.UserInputType.MouseButton3 then
 			local v = store.view
 			local startPanX, startPanY = v.panX, v.panY
 			Drag.begin(input, function(p)

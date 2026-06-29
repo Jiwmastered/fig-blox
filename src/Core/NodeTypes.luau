@@ -19,12 +19,16 @@ local MODIFIER_CLASSES = {
 	UIAspectRatioConstraint = true,
 	UISizeConstraint = true,
 	UITextSizeConstraint = true,
+	UIFlexItem = true,
 }
 
+-- Offset-primary defaults: the editor's coordinate system is pixels (Offset), with
+-- AnchorPoint (0,0) and Scale 0. Scale is introduced ONLY by responsive constraints
+-- (Right/Center use Position.Scale, Scale/Stretch use Size.Scale) — see Store:setConstraint.
 local function commonGuiDefaults(): { [string]: any }
 	return {
-		Size = UDim2.fromScale(0.25, 0.15),
-		Position = UDim2.fromScale(0.1, 0.1),
+		Size = UDim2.fromOffset(160, 100),
+		Position = UDim2.fromOffset(40, 40),
 		AnchorPoint = Vector2.new(0, 0),
 		Rotation = 0,
 		BackgroundColor3 = Color3.fromRGB(225, 228, 232),
@@ -75,7 +79,15 @@ kinds.Screen = {
 			BackgroundTransparency = 0,
 			BorderSizePixel = 0,
 			Visible = true,
-			ClipsDescendants = true,
+			-- A ScreenGui doesn't clip; let content live outside the screen rect.
+			ClipsDescendants = false,
+			-- ScreenGui-level properties (applied to the exported LayerCollector).
+			ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets,
+			IgnoreGuiInset = false,
+			DisplayOrder = 0,
+			ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+			ResetOnSpawn = false,
+			Enabled = true,
 		}
 	end,
 }
@@ -86,7 +98,11 @@ kinds.Frame = {
 	icon = "frame",
 	container = true,
 	insert = true,
-	defaults = commonGuiDefaults,
+	defaults = function()
+		local t = commonGuiDefaults()
+		t.ClipsDescendants = true -- frames clip their contents by default
+		return t
+	end,
 }
 
 kinds.Ellipse = {
@@ -97,7 +113,7 @@ kinds.Ellipse = {
 	insert = true,
 	defaults = function()
 		local t = commonGuiDefaults()
-		t.Size = UDim2.fromScale(0.12, 0.12)
+		t.Size = UDim2.fromOffset(120, 120)
 		return t
 	end,
 	onCreate = function(node)
@@ -129,7 +145,7 @@ kinds.Button = {
 		t.TextXAlignment = Enum.TextXAlignment.Center
 		t.TextYAlignment = Enum.TextYAlignment.Center
 		t.AutoButtonColor = false
-		t.Size = UDim2.fromScale(0.18, 0.08)
+		t.Size = UDim2.fromOffset(160, 44)
 		return t
 	end,
 	onCreate = function(node)
@@ -153,7 +169,7 @@ kinds.Input = {
 		t.ClearTextOnFocus = false
 		t.TextXAlignment = Enum.TextXAlignment.Left
 		t.TextYAlignment = Enum.TextYAlignment.Center
-		t.Size = UDim2.fromScale(0.22, 0.08)
+		t.Size = UDim2.fromOffset(220, 44)
 		return t
 	end,
 }
@@ -196,7 +212,7 @@ kinds.Scroll = {
 	insert = true,
 	defaults = function()
 		local t = commonGuiDefaults()
-		t.Size = UDim2.fromScale(0.3, 0.3)
+		t.Size = UDim2.fromOffset(300, 240)
 		t.CanvasSize = UDim2.fromScale(0, 0)
 		t.AutomaticCanvasSize = Enum.AutomaticSize.Y
 		t.ScrollBarThickness = 6
@@ -270,8 +286,10 @@ kinds.UIGridLayout = {
 	isModifier = true,
 	defaults = function()
 		return {
-			CellSize = UDim2.fromScale(0.3, 0.2),
-			CellPadding = UDim2.fromScale(0.02, 0.02),
+			-- Pixel-based cells so the grid editor's px fields are meaningful.
+			CellSize = UDim2.fromOffset(120, 80),
+			CellPadding = UDim2.fromOffset(8, 8),
+			FillDirection = Enum.FillDirection.Horizontal,
 			SortOrder = Enum.SortOrder.LayoutOrder,
 		}
 	end,
@@ -302,6 +320,21 @@ kinds.UIAspectRatioConstraint = {
 			AspectRatio = 1,
 			AspectType = Enum.AspectType.FitWithinMaxSize,
 			DominantAxis = Enum.DominantAxis.Width,
+		}
+	end,
+}
+
+kinds.UIFlexItem = {
+	className = "UIFlexItem",
+	display = "Flex",
+	icon = "flex",
+	isModifier = true,
+	defaults = function()
+		return {
+			FlexMode = Enum.UIFlexMode.Fill,
+			GrowRatio = 1,
+			ShrinkRatio = 0,
+			ItemLineAlignment = Enum.ItemLineAlignment.Automatic,
 		}
 	end,
 }
