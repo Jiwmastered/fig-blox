@@ -204,11 +204,11 @@ function Store:syncContextTo(id: string?)
 	self.context = (parent and parent.id) or self.document.id
 end
 
--- Selection model: only **groups** (node.isGroup) are selection boundaries —
--- clicking selects the shallowest un-entered group above the hit; double-click
--- enters that group (context = it) so the next click goes deeper. Plain frames are
--- transparent: with no un-entered group on the path, a click selects the deepest
--- object directly under the cursor (Roblox has no real "group", so this is ours).
+-- Selection model (Figma): every level is a boundary. A plain click selects the
+-- direct child of the entered scope (`self.context`) on the hit path — top-level
+-- object by default. Double-click enters that child (context = it) and selects
+-- one level deeper. Ctrl-click bypasses this entirely (Canvas selects the
+-- deepest hit directly).
 function Store:resolveClick(deepestId: string, opts): string
 	opts = opts or {}
 	local root = self.document
@@ -227,40 +227,28 @@ function Store:resolveClick(deepestId: string, opts): string
 		end
 		return nil
 	end
-	-- The first group strictly below `startIdx`, or nil if none.
-	local function groupBelow(startIdx: number): number?
-		for i = startIdx + 1, #path do
-			if path[i].isGroup then
-				return i
-			end
-		end
-		return nil
-	end
 
-	-- If the context isn't on this path (clicked outside the entered group), reset.
+	-- If the context isn't on this path (clicked outside the entered scope), reset.
 	local ctxIdx = indexOf(self.context)
 	if not ctxIdx then
 		self.context = root.id
 		ctxIdx = 1
 	end
 
-	if opts.double then
-		-- Enter the next group down, then resolve below it.
-		local gIdx = groupBelow(ctxIdx)
-		if gIdx then
-			self.context = path[gIdx].id
-			ctxIdx = gIdx
-		end
+	-- Double-click drills one level: enter the child this click would select,
+	-- provided the hit continues deeper inside it.
+	if opts.double and ctxIdx + 1 < #path then
+		self.context = path[ctxIdx + 1].id
+		ctxIdx += 1
 	end
 
-	local gIdx = groupBelow(ctxIdx)
-	if gIdx then
-		return path[gIdx].id
+	if ctxIdx < #path then
+		return path[ctxIdx + 1].id
 	end
 	return deepestId
 end
 
--- Read-only version (for hover): same group-boundary logic, no context mutation.
+-- Read-only version (for hover): same scope logic, no context mutation.
 function Store:peekClick(deepestId: string): string
 	local root = self.document
 	local path = Document.pathTo(root, deepestId)
@@ -273,10 +261,8 @@ function Store:peekClick(deepestId: string): string
 			ctxIdx = i
 		end
 	end
-	for i = ctxIdx + 1, #path do
-		if path[i].isGroup then
-			return path[i].id
-		end
+	if ctxIdx < #path then
+		return path[ctxIdx + 1].id
 	end
 	return deepestId
 end
@@ -367,9 +353,28 @@ end
 -- Mutation plumbing ------------------------------------------------------
 
 -- Record an undo point. Call once before a logical change (or once at the start
--- of a continuous gesture like a drag).
+-- of a continuous gesture like a drag). No-op while a gesture is open (see
+-- beginGesture) so a scrub/drag that funnels through record-per-commit paths
+-- still collapses into a single undo step.
 function Store:record()
+	if (self._gestureDepth or 0) > 0 then
+		return
+	end
 	self.history:snapshot(self.document)
+end
+
+-- Open/close a continuous gesture (number scrubbing, bulk edits, etc): records
+-- once at the start, then suppresses every further record() until the matching
+-- endGesture. Nests (a scrub tick may itself wrap a bulk write in a gesture).
+function Store:beginGesture()
+	if (self._gestureDepth or 0) == 0 then
+		self:record()
+	end
+	self._gestureDepth = (self._gestureDepth or 0) + 1
+end
+
+function Store:endGesture()
+	self._gestureDepth = math.max(0, (self._gestureDepth or 0) - 1)
 end
 
 -- Run `fn(document)` then notify. Does NOT record history.
@@ -1024,6 +1029,62 @@ function Store:flush(tag: string?)
 	self:_emit(tag or "document")
 end
 
+-- Bulk edit: set one property on EVERY selected node under a single undo entry.
+-- `filter(node)` optionally restricts which nodes are written (e.g. text-only).
+function Store:setPropOnSelection(name: string, value: any, filter: ((any) -> boolean)?)
+	if #self.selection == 0 then
+		return
+	end
+	self:record()
+	self:setPropOnSelectionLive(name, value, filter)
+end
+
+-- Live variant for continuous gestures (color picker / slider drags): the
+-- caller records once via onBegin; this just writes + emits.
+function Store:setPropOnSelectionLive(name: string, value: any, filter: ((any) -> boolean)?)
+	for _, id in ipairs(self.selection) do
+		local node = self:getNode(id)
+		if node and node ~= self.document and (not filter or filter(node)) then
+			node.props[name] = value
+		end
+	end
+	self:_emit("document")
+end
+
+-- Convert a node to another kind (Frame ⇄ Text ⇄ Button ⇄ Image …): swaps the
+-- kind/className and fills in the new kind's default props for anything the
+-- node doesn't already have — geometry, shared style and children are kept.
+-- Roblox ignores props the new class doesn't support (renderer applies via
+-- pcall), so no cleanup pass is needed. Records one entry.
+function Store:convertNode(id: string, kind: string)
+	local node = self:getNode(id)
+	local def = NodeTypes.get(kind)
+	if not node or node == self.document or not def or def.isModifier or def.isRoot then
+		return
+	end
+	if node.kind == kind then
+		return
+	end
+	self:record()
+	local wasDefaultName = false
+	local oldDef = NodeTypes.get(node.kind)
+	if oldDef and node.name == (oldDef.display or node.kind) then
+		wasDefaultName = true
+	end
+	node.kind = kind
+	node.className = def.className
+	if wasDefaultName then
+		node.name = def.display or kind
+	end
+	for k, v in pairs(def.defaults()) do
+		if node.props[k] == nil then
+			node.props[k] = v
+		end
+	end
+	self:_emit("document")
+	self:_emit("selection") -- className change ⇒ inspector + layers rebuild
+end
+
 -- Write several properties under a single undo entry (e.g. both alignment axes
 -- from the 3x3 grid, or a flex mode + ratio).
 function Store:setProps(id: string, values: { [string]: any })
@@ -1089,6 +1150,34 @@ function Store:setConstraint(id: string, axis: string, mode: string)
 		return
 	end
 	self:record()
+	-- Remember the chosen mode on the node: moves/resizes rewrite offsets, which
+	-- would otherwise make the mode un-derivable (the inspector would show it
+	-- "changing"), and gestures re-apply it from here when they finish.
+	node.constraints = node.constraints or {}
+	node.constraints[axis] = mode
+	self:_applyConstraintQuiet(node, axis, mode)
+	self:_emit("document")
+end
+
+-- Re-solve a node's stored constraints from its current design rect. Called at
+-- the end of a move/resize gesture so e.g. a "scale" or "center" constraint is
+-- re-normalized instead of drifting into a scale+offset hybrid. Quiet: the
+-- gesture already recorded and will flush.
+function Store:reapplyConstraints(id: string)
+	local node = self:getNode(id)
+	if not node or not node.constraints then
+		return
+	end
+	for _, axis in ipairs({ "h", "v" }) do
+		local mode = node.constraints[axis]
+		if mode then
+			self:_applyConstraintQuiet(node, axis, mode)
+		end
+	end
+end
+
+function Store:_applyConstraintQuiet(node, axis: string, mode: string)
+	local id = node.id
 	local root = self.document
 	local pd = Document.parentDesignSize(root, id)
 	local ds = Document.designSize(root, id)
@@ -1135,7 +1224,6 @@ function Store:setConstraint(id: string, axis: string, mode: string)
 	node.props.AnchorPoint = anc
 	node.props.Position = pos
 	node.props.Size = size
-	self:_emit("document")
 end
 
 -- Best-effort flip within the parent: mirror the node's position + anchor across
@@ -1434,8 +1522,33 @@ function Store:setTextSizing(id: string, mode: string)
 		node.props.AutomaticSize = Enum.AutomaticSize.None
 		node.props.TextWrapped = true
 	end
+	if mode ~= "fixed" then
+		-- TextScaled sizes the TEXT to fit the box; auto resizing sizes the BOX to
+		-- fit the text. Together they feed back into each other, so auto wins.
+		node.props.TextScaled = false
+	end
 	self:_emit("document")
 	self:_emit("selection")
+end
+
+-- Toggle TextScaled with the auto-resize conflict handled: turning it on forces
+-- Fixed sizing (baking the current measured size so the box doesn't jump) and
+-- wraps the text, since TextScaled needs a fixed box to scale into.
+function Store:setTextScaled(id: string, on: boolean)
+	local node = self:getNode(id)
+	if not node then
+		return
+	end
+	self:beginGesture()
+	if on and (node.props.AutomaticSize or Enum.AutomaticSize.None) ~= Enum.AutomaticSize.None then
+		self:setTextSizing(id, "fixed")
+	end
+	node.props.TextScaled = on
+	if on then
+		node.props.TextWrapped = true
+	end
+	self:endGesture()
+	self:_emit("document")
 end
 
 -- Whether a node may use Hug (AutomaticSize) sizing: text always hugs its content;

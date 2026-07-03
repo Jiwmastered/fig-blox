@@ -11,6 +11,7 @@ local Theme = require(FigBlox.UI.Theme)
 local Widgets = require(FigBlox.UI.Widgets)
 local Icons = require(FigBlox.UI.Icons)
 local ColorPicker = require(FigBlox.UI.ColorPicker)
+local SliceEditor = require(FigBlox.UI.SliceEditor)
 local Util = require(FigBlox.Core.Util)
 local Document = require(FigBlox.Core.Document)
 
@@ -133,6 +134,12 @@ function PropertiesPanel:_signature(): string
 		return "none"
 	end
 	local parts = { node.id, node.className }
+	-- ScaleType gates which image sub-fields exist (Slice/Tile), so a change to it
+	-- must rebuild, not just refresh.
+	if node.className == "ImageLabel" or node.className == "ImageButton" then
+		local st = node.props.ScaleType
+		table.insert(parts, (typeof(st) == "EnumItem") and st.Name or "Stretch")
+	end
 	for _, c in ipairs(node.children) do
 		if Document.isModifier(c) then
 			table.insert(parts, c.className)
@@ -145,6 +152,25 @@ function PropertiesPanel:_runUpdaters()
 	for _, fn in ipairs(self.updaters) do
 		pcall(fn)
 	end
+end
+
+-- Scrub options for numeric inputs, wired to the store's gesture guard so a
+-- whole drag collapses into one undo step even though each tick goes through a
+-- recording commit path.
+function PropertiesPanel:_scrub(opts)
+	local store = self.store
+	opts = opts or {}
+	return {
+		step = opts.step,
+		min = opts.min,
+		max = opts.max,
+		onBegin = function()
+			store:beginGesture()
+		end,
+		onEnd = function()
+			store:endGesture()
+		end,
+	}
 end
 
 -- Design-pixel geometry — delegates to Document so the inspector and the constraint
@@ -221,6 +247,31 @@ function PropertiesPanel:_axisField(parent, prefix, get, commit, opts)
 	box.FocusLost:Connect(function()
 		commit(box.Text)
 	end)
+	-- Figma: drag on the field's prefix glyph to scrub the number.
+	local hotspot = Create("TextButton", {
+		Name = "ScrubStrip",
+		Text = "",
+		AutoButtonColor = false,
+		BackgroundTransparency = 1,
+		Size = UDim2.new(0, textLeft, 1, 0),
+		ZIndex = frame.ZIndex + 1,
+		Parent = frame,
+	})
+	Widgets.bindScrub(hotspot, {
+		value = get,
+		apply = function(v)
+			commit(Util.fmt(v)) -- the emitted update refreshes the box text
+		end,
+		onBegin = function()
+			self.store:beginGesture()
+		end,
+		onEnd = function()
+			self.store:endGesture()
+		end,
+		step = opts.scrubStep,
+		min = opts.scrubMin,
+		max = opts.scrubMax,
+	})
 	table.insert(self.updaters, function()
 		if not box:IsFocused() then
 			box.Text = Util.fmt(get())
@@ -229,8 +280,10 @@ function PropertiesPanel:_axisField(parent, prefix, get, commit, opts)
 	return frame, box
 end
 
--- Derive the current Figma constraint mode per axis from AnchorPoint / scale, for
--- reflecting state in the dropdowns + pad. h ∈ left/right/center/scale/stretch.
+-- The current Figma constraint mode per axis. The mode chosen in the UI is
+-- stored on the node (moves/resizes rewrite offsets, which would make it
+-- underivable); the AnchorPoint/scale heuristic is only a fallback for nodes
+-- that never had a constraint set explicitly.
 function PropertiesPanel:_constraintModes(pid: string): (string, string)
 	local n = self.store:getNode(pid)
 	local anc = (n and n.props.AnchorPoint) or Vector2.new(0, 0)
@@ -248,8 +301,9 @@ function PropertiesPanel:_constraintModes(pid: string): (string, string)
 		end
 		return near
 	end
-	return mode(anc.X, size.X.Scale, pos.X.Scale, pos.X.Offset, "right", "left"),
-		mode(anc.Y, size.Y.Scale, pos.Y.Scale, pos.Y.Offset, "bottom", "top")
+	local stored = (n and n.constraints) or {}
+	return stored.h or mode(anc.X, size.X.Scale, pos.X.Scale, pos.X.Offset, "right", "left"),
+		stored.v or mode(anc.Y, size.Y.Scale, pos.Y.Scale, pos.Y.Offset, "bottom", "top")
 end
 
 -- Current sizing mode of one axis: fixed / hug / fill (mirrors Store:setDimensionSizing).
@@ -301,6 +355,7 @@ function PropertiesPanel:_dimRow(parent, pid, label, axis)
 	end
 	local box, ctrl = Widgets.textInput({
 		text = Util.fmt(getPx()), align = Enum.TextXAlignment.Center, size = UDim2.new(0.42, -2, 1, 0),
+		scrub = self:_scrub({ min = 0 }),
 		onCommit = function(t)
 			local n = store:getNode(pid)
 			if not n then
@@ -415,6 +470,7 @@ function PropertiesPanel:_makeBuilders(pid: string)
 			text = Util.fmt(getProp(propName, 0, targetId)),
 			align = Enum.TextXAlignment.Center,
 			size = UDim2.new(1, 0, 1, 0),
+			scrub = self:_scrub({ step = opts.step, min = opts.min, max = opts.max }),
 			onCommit = function(text)
 				store:setPropCommit(targetId, propName, Util.toNumber(text, getProp(propName, 0, targetId)))
 			end,
@@ -439,6 +495,7 @@ function PropertiesPanel:_makeBuilders(pid: string)
 				align = Enum.TextXAlignment.Center,
 				placeholder = "scale",
 				size = UDim2.new(0.5, -2, 1, 0),
+				scrub = self:_scrub({ step = 0.01 }),
 				onCommit = function(text)
 					local ud = get()
 					local n = Util.toNumber(text, isX and ud.X.Scale or ud.Y.Scale)
@@ -452,6 +509,7 @@ function PropertiesPanel:_makeBuilders(pid: string)
 				align = Enum.TextXAlignment.Center,
 				placeholder = "px",
 				size = UDim2.new(0.5, -2, 1, 0),
+				scrub = self:_scrub(),
 				onCommit = function(text)
 					local ud = get()
 					local n = Util.toNumber(text, isX and ud.X.Offset or ud.Y.Offset)
@@ -503,6 +561,7 @@ function PropertiesPanel:_makeBuilders(pid: string)
 				align = Enum.TextXAlignment.Center,
 				placeholder = isX and labels[1] or labels[2],
 				size = UDim2.new(0.5, -2, 1, 0),
+				scrub = self:_scrub(),
 				onCommit = function(text)
 					local ud, pd = get(), parentDesign()
 					local v = Util.toNumber(text, pxOf(isX))
@@ -552,6 +611,7 @@ function PropertiesPanel:_makeBuilders(pid: string)
 		slider.Parent = control
 		numBox, numCtrl = Widgets.textInput({
 			text = Util.fmt(opacity()), align = Enum.TextXAlignment.Center, size = UDim2.new(0, 42, 1, 0),
+			scrub = self:_scrub({ min = 0, max = 100 }),
 			onCommit = function(text)
 				local v = Util.clamp(Util.toNumber(text, opacity()), 0, 100)
 				store:setPropCommit(targetId, propName, 1 - v / 100)
@@ -566,35 +626,82 @@ function PropertiesPanel:_makeBuilders(pid: string)
 		end)
 	end
 
-	-- A px field bound to UICorner's radius: setting a value auto-creates the
-	-- UICorner modifier; clearing to 0 removes it.
+	-- Corner radius (auto-creates/removes the UICorner modifier). The main field is
+	-- the px radius; the corner icon toggles the advanced controls: a %-of-size
+	-- radius (UDim.Scale — what pills/circles use) and a Pill preset.
 	function B.cornerField(parent, label)
-		local function getRadius(): number
+		local fieldH = Theme.metrics.fieldH
+		local function getCorner(): UDim
 			local m = store:getModifier(pid, "UICorner")
 			if m and typeof(m.props.CornerRadius) == "UDim" then
-				return m.props.CornerRadius.Offset
+				return m.props.CornerRadius
 			end
-			return 0
+			return UDim.new(0, 0)
+		end
+		local function setCorner(scale: number, offset: number)
+			scale = Util.clamp(scale, 0, 0.5)
+			offset = math.max(0, offset)
+			if scale <= 0 and offset <= 0 then
+				store:removeModifier(pid, "UICorner")
+				return
+			end
+			local mod = store:ensureModifier(pid, "UICorner")
+			if mod then
+				store:setPropCommit(mod.id, "CornerRadius", UDim.new(Util.round(scale, 3), Util.round(offset)))
+			end
 		end
 		local _, control = Widgets.row(label, { parent = parent, labelWidth = 64 })
+		local advBox
 		local box, ctrl = Widgets.textInput({
-			text = Util.fmt(getRadius()), align = Enum.TextXAlignment.Center, size = UDim2.new(1, 0, 1, 0),
+			text = Util.fmt(getCorner().Offset), align = Enum.TextXAlignment.Center,
+			size = UDim2.new(1, -(fieldH + 4), 1, 0),
+			scrub = self:_scrub({ min = 0 }),
 			onCommit = function(text)
-				local n = math.max(0, Util.toNumber(text, getRadius()))
-				if n > 0 then
-					local mod = store:ensureModifier(pid, "UICorner")
-					if mod then
-						store:setPropCommit(mod.id, "CornerRadius", UDim.new(0, n))
-					end
-				else
-					store:removeModifier(pid, "UICorner")
-				end
+				local ud = getCorner()
+				setCorner(ud.Scale, Util.toNumber(text, ud.Offset))
 			end,
 		})
 		box.Parent = control
+		Widgets.iconButton({ icon = Icons.corner, parent = control, size = fieldH, onClick = function()
+			if advBox then
+				advBox.Visible = not advBox.Visible
+			end
+		end })
+
+		advBox = Create("Frame", {
+			BackgroundTransparency = 1,
+			AutomaticSize = Enum.AutomaticSize.Y,
+			Size = UDim2.new(1, 0, 0, 0),
+			Visible = false,
+			Parent = parent,
+			Children = { Widgets.vlist(4) },
+		})
+		local _, scaleControl = Widgets.row("Radius %", { parent = advBox, labelWidth = 64 })
+		local sBox, sCtrl = Widgets.textInput({
+			text = Util.fmt(getCorner().Scale * 100), align = Enum.TextXAlignment.Center,
+			size = UDim2.new(1, 0, 1, 0),
+			scrub = self:_scrub({ min = 0, max = 50 }),
+			onCommit = function(text)
+				local ud = getCorner()
+				setCorner(Util.toNumber(text, ud.Scale * 100) / 100, ud.Offset)
+			end,
+		})
+		sBox.Parent = scaleControl
+		local _, presetControl = Widgets.row("Preset", { parent = advBox, labelWidth = 64 })
+		Widgets.button({ text = "Pill / circle", parent = presetControl, size = UDim2.new(0.5, -2, 1, 0), onClick = function()
+			setCorner(0.5, 0)
+		end })
+		Widgets.button({ text = "Square", parent = presetControl, size = UDim2.new(0.5, -2, 1, 0), onClick = function()
+			setCorner(0, 0)
+		end })
+
 		table.insert(updaters, function()
+			local ud = getCorner()
 			if not box:IsFocused() then
-				ctrl.set(Util.fmt(getRadius()))
+				ctrl.set(Util.fmt(ud.Offset))
+			end
+			if not sBox:IsFocused() then
+				sCtrl.set(Util.fmt(ud.Scale * 100))
 			end
 		end)
 	end
@@ -677,6 +784,7 @@ function PropertiesPanel:_makeBuilders(pid: string)
 		slider.Parent = control
 		numBox, numCtrl = Widgets.textInput({
 			text = Util.fmt(get()), align = Enum.TextXAlignment.Center, size = UDim2.new(0, 42, 1, 0),
+			scrub = self:_scrub({ step = opts.step, min = min, max = max }),
 			onCommit = function(text)
 				store:setPropCommit(targetId, propName, Util.clamp(Util.toNumber(text, get()), min, max))
 			end,
@@ -816,6 +924,7 @@ function PropertiesPanel:_buildDocumentSection()
 	local _, control = Widgets.row("Size", { parent = canvas.content, labelWidth = 64 })
 	local wBox, wCtrl = Widgets.textInput({
 		text = Util.fmt(cs.X), align = Enum.TextXAlignment.Center, size = UDim2.new(0.5, -2, 1, 0),
+		scrub = self:_scrub({ min = 16 }),
 		onCommit = function(text)
 			local size = store:getCanvasSize()
 			store:setCanvasSize(Vector2.new(math.max(16, Util.toNumber(text, size.X)), size.Y))
@@ -823,6 +932,7 @@ function PropertiesPanel:_buildDocumentSection()
 	})
 	local hBox, hCtrl = Widgets.textInput({
 		text = Util.fmt(cs.Y), align = Enum.TextXAlignment.Center, size = UDim2.new(0.5, -2, 1, 0),
+		scrub = self:_scrub({ min = 16 }),
 		onCommit = function(text)
 			local size = store:getCanvasSize()
 			store:setCanvasSize(Vector2.new(size.X, math.max(16, Util.toNumber(text, size.Y))))
@@ -914,7 +1024,166 @@ end
 
 function PropertiesPanel:_buildMultiSection(count)
 	local store = self.store
-	local actions = self:_section("Selection", 1)
+
+	-- Bulk edit: every control here writes to ALL selected objects (one undo
+	-- entry per gesture). Values shown are the first selected object's.
+	local function selectedNodes()
+		local out = {}
+		for _, id in ipairs(store.selection) do
+			local n = store:getNode(id)
+			if n and n ~= store.document then
+				table.insert(out, n)
+			end
+		end
+		return out
+	end
+	local function isText(n)
+		return n.className == "TextLabel" or n.className == "TextButton" or n.className == "TextBox"
+	end
+	local function firstProp(name, default, filter)
+		for _, n in ipairs(selectedNodes()) do
+			if (not filter or filter(n)) and n.props[name] ~= nil then
+				return n.props[name]
+			end
+		end
+		return default
+	end
+	local anyText = false
+	for _, n in ipairs(selectedNodes()) do
+		if isText(n) then
+			anyText = true
+			break
+		end
+	end
+
+	local edit = self:_section("Edit", 1)
+	local function bulkColor(label, propName, filter)
+		local _, control = Widgets.row(label, { parent = edit.content, labelWidth = 64 })
+		local swatch, setSwatch = Widgets.swatch({
+			color = firstProp(propName, Color3.new(1, 1, 1), filter),
+			size = UDim2.new(1, 0, 1, 0),
+		})
+		swatch.Parent = control
+		swatch.Activated:Connect(function()
+			ColorPicker.open(swatch, firstProp(propName, Color3.new(1, 1, 1), filter), {
+				onBegin = function()
+					store:record()
+				end,
+				onChange = function(c)
+					store:setPropOnSelectionLive(propName, c, filter)
+					setSwatch(c)
+				end,
+			})
+		end)
+		table.insert(self.updaters, function()
+			setSwatch(firstProp(propName, Color3.new(1, 1, 1), filter))
+		end)
+	end
+	local function bulkOpacity(label, propName)
+		local function opacity()
+			return (1 - firstProp(propName, 0)) * 100
+		end
+		local _, control = Widgets.row(label, { parent = edit.content, labelWidth = 64 })
+		local numBox, numCtrl
+		local slider, setSlider = Widgets.slider({
+			min = 0, max = 100, value = opacity(), step = 1,
+			size = UDim2.new(1, -46, 1, 0),
+			onBegin = function()
+				store:record()
+			end,
+			onChange = function(v)
+				store:setPropOnSelectionLive(propName, 1 - v / 100)
+				if numCtrl then
+					numCtrl.set(Util.fmt(v))
+				end
+			end,
+		})
+		slider.Parent = control
+		numBox, numCtrl = Widgets.textInput({
+			text = Util.fmt(opacity()), align = Enum.TextXAlignment.Center, size = UDim2.new(0, 42, 1, 0),
+			scrub = self:_scrub({ min = 0, max = 100 }),
+			onCommit = function(text)
+				local v = Util.clamp(Util.toNumber(text, opacity()), 0, 100)
+				store:setPropOnSelection(propName, 1 - v / 100)
+			end,
+		})
+		numBox.Parent = control
+		table.insert(self.updaters, function()
+			setSlider(opacity())
+			if not numBox:IsFocused() then
+				numCtrl.set(Util.fmt(opacity()))
+			end
+		end)
+	end
+	local function bulkNumber(label, propName, minV, filter)
+		local function get()
+			return firstProp(propName, 0, filter)
+		end
+		local _, control = Widgets.row(label, { parent = edit.content, labelWidth = 64 })
+		local box, ctrl = Widgets.textInput({
+			text = Util.fmt(get()), align = Enum.TextXAlignment.Center, size = UDim2.new(1, 0, 1, 0),
+			scrub = self:_scrub({ min = minV }),
+			onCommit = function(text)
+				local v = Util.toNumber(text, get())
+				if minV then
+					v = math.max(minV, v)
+				end
+				store:setPropOnSelection(propName, v, filter)
+			end,
+		})
+		box.Parent = control
+		table.insert(self.updaters, function()
+			if not box:IsFocused() then
+				ctrl.set(Util.fmt(get()))
+			end
+		end)
+	end
+
+	bulkColor("Fill", "BackgroundColor3")
+	bulkOpacity("Opacity", "BackgroundTransparency")
+	if anyText then
+		bulkColor("Text color", "TextColor3", isText)
+		bulkNumber("Text size", "TextSize", 1, isText)
+	end
+
+	-- Corner radius across the selection (adds/removes each node's UICorner).
+	local function firstCorner()
+		for _, n in ipairs(selectedNodes()) do
+			local m = store:getModifier(n.id, "UICorner")
+			if m and typeof(m.props.CornerRadius) == "UDim" then
+				return m.props.CornerRadius.Offset
+			end
+		end
+		return 0
+	end
+	local _, cornerControl = Widgets.row("Corner", { parent = edit.content, labelWidth = 64 })
+	local cornerBox, cornerCtrl = Widgets.textInput({
+		text = Util.fmt(firstCorner()), align = Enum.TextXAlignment.Center, size = UDim2.new(1, 0, 1, 0),
+		scrub = self:_scrub({ min = 0 }),
+		onCommit = function(text)
+			local v = math.max(0, Util.round(Util.toNumber(text, firstCorner())))
+			store:beginGesture() -- one undo entry across all the modifier edits
+			for _, n in ipairs(selectedNodes()) do
+				if v > 0 then
+					local mod = store:ensureModifier(n.id, "UICorner")
+					if mod then
+						store:setProp(mod.id, "CornerRadius", UDim.new(0, v))
+					end
+				else
+					store:removeModifier(n.id, "UICorner")
+				end
+			end
+			store:endGesture()
+		end,
+	})
+	cornerBox.Parent = cornerControl
+	table.insert(self.updaters, function()
+		if not cornerBox:IsFocused() then
+			cornerCtrl.set(Util.fmt(firstCorner()))
+		end
+	end)
+
+	local actions = self:_section("Selection", 2)
 
 	-- Align + distribute over the whole selection (Figma align bar).
 	local _, alignControl = Widgets.row("Align", { parent = actions.content, labelWidth = 64 })
@@ -1002,6 +1271,28 @@ function PropertiesPanel:_buildSingleSections(node)
 		local n = store:getNode(pid)
 		if n and not nameBox:IsFocused() then
 			nameCtrl.set(n.name)
+		end
+	end)
+	-- Type: convert the object to another kind in place (children + shared
+	-- style/geometry are kept; the new kind's defaults fill any missing props).
+	local kindOptions = {}
+	for _, k in ipairs({ "Frame", "Text", "Button", "Input", "Image", "ImageButton", "Scroll", "Ellipse" }) do
+		table.insert(kindOptions, { value = k, text = k })
+	end
+	local _, typeControl = Widgets.row("Type", { parent = layer.content, labelWidth = 64 })
+	local _, setKind = Widgets.dropdown({
+		options = kindOptions,
+		value = node.kind,
+		parent = typeControl,
+		size = UDim2.new(1, 0, 1, 0),
+		onChange = function(k)
+			store:convertNode(pid, k)
+		end,
+	})
+	table.insert(self.updaters, function()
+		local n = store:getNode(pid)
+		if n then
+			setKind(n.kind)
 		end
 	end)
 	B.checkField(layer.content, "Visible", function()
@@ -1224,24 +1515,64 @@ function PropertiesPanel:_buildSingleSections(node)
 
 		local active = fillType()
 		if active == "image" then
-			local _, control = Widgets.row("Asset", { parent = fill.content, labelWidth = 64 })
-			local box, ctrl = Widgets.textInput({
-				text = node.props.Image or "", placeholder = "rbxassetid://…", size = UDim2.new(1, 0, 1, 0),
-				onCommit = function(text)
-					store:setPropCommit(pid, "Image", text)
-				end,
-			})
-			box.Parent = control
-			table.insert(self.updaters, function()
-				local n = store:getNode(pid)
-				if n and not box:IsFocused() then
-					ctrl.set(n.props.Image or "")
-				end
-			end)
+			-- Full legacy image surface: asset(s), tint/opacity, every ScaleType with
+			-- its Slice/Tile sub-settings, sprite-sheet rect, resampling, background.
+			local function assetField(label, propName)
+				local _, control = Widgets.row(label, { parent = fill.content, labelWidth = 64 })
+				local box, ctrl = Widgets.textInput({
+					text = node.props[propName] or "", placeholder = "rbxassetid://…", size = UDim2.new(1, 0, 1, 0),
+					onCommit = function(text)
+						store:setPropCommit(pid, propName, text)
+					end,
+				})
+				box.Parent = control
+				table.insert(self.updaters, function()
+					local n = store:getNode(pid)
+					if n and not box:IsFocused() then
+						ctrl.set(n.props[propName] or "")
+					end
+				end)
+			end
+			assetField("Asset", "Image")
+			if node.className == "ImageButton" then
+				assetField("Hover img", "HoverImage")
+				assetField("Press img", "PressedImage")
+			end
 			B.colorField(fill.content, "Tint", "ImageColor3")
 			B.opacityField(fill.content, "Opacity", "ImageTransparency")
 			B.dropdownField(fill.content, "Scale",
-				enumOptions(Enum.ScaleType, { "Stretch", "Fit", "Crop", "Tile" }), "ScaleType")
+				enumOptions(Enum.ScaleType, { "Stretch", "Fit", "Crop", "Tile", "Slice" }), "ScaleType")
+			local st = node.props.ScaleType
+			if st == Enum.ScaleType.Slice then
+				Widgets.button({
+					text = "Open slice editor…",
+					parent = fill.content,
+					size = UDim2.new(1, 0, 0, Theme.metrics.fieldH + 4),
+					onClick = function()
+						local n = store:getNode(pid)
+						if not n then
+							return
+						end
+						SliceEditor.open({
+							image = n.props.Image or "",
+							rect = (typeof(n.props.SliceCenter) == "Rect") and n.props.SliceCenter or Rect.new(0, 0, 0, 0),
+							onCommit = function(rect)
+								store:setPropCommit(pid, "SliceCenter", rect)
+							end,
+						})
+					end,
+				})
+				self:_rectField(fill.content, pid, "SliceCenter")
+				B.numField(fill.content, "Slice scale", "SliceScale", { step = 0.01, min = 0.01 })
+			elseif st == Enum.ScaleType.Tile then
+				B.udim2Field(fill.content, "Tile size", "TileSize")
+			end
+			B.vector2Field(fill.content, "Rect off", "ImageRectOffset")
+			B.vector2Field(fill.content, "Rect size", "ImageRectSize")
+			B.dropdownField(fill.content, "Resample",
+				enumOptions(Enum.ResamplerMode, { "Default", "Pixelated" }), "ResampleMode")
+			B.colorField(fill.content, "Bg color", "BackgroundColor3")
+			B.opacityField(fill.content, "Bg opacity", "BackgroundTransparency")
 		else
 			B.colorField(fill.content, "Color", "BackgroundColor3")
 			B.opacityField(fill.content, "Opacity", "BackgroundTransparency")
@@ -1309,11 +1640,14 @@ function PropertiesPanel:_buildSingleSections(node)
 		end)
 		B.dropdownField(text.content, "Truncate",
 			enumOptions(Enum.TextTruncate, { "None", "AtEnd" }), "TextTruncate")
+		-- TextScaled conflicts with auto resizing (it scales the text into the box
+		-- while auto sizes the box to the text); the store resolves it either way:
+		-- enabling Scaled forces Fixed sizing, picking an auto mode clears Scaled.
 		B.checkField(text.content, "Scaled", function()
 			local n = store:getNode(pid)
 			return n and n.props.TextScaled == true
 		end, function(v)
-			store:setPropCommit(pid, "TextScaled", v)
+			store:setTextScaled(pid, v)
 		end)
 	end
 
@@ -1410,6 +1744,7 @@ function PropertiesPanel:_buildSingleSections(node)
 			local _, c = Widgets.row("Gap px", { parent = layoutSection.content, labelWidth = 64 })
 			local box, ctrl = Widgets.textInput({
 				text = Util.fmt(getGap().Offset), align = Enum.TextXAlignment.Center, size = UDim2.new(1, 0, 1, 0),
+				scrub = self:_scrub({ min = 0 }),
 				onCommit = function(text)
 					store:setPropCommit(mod.id, "Padding", UDim.new(0, Util.toNumber(text, getGap().Offset)))
 				end,
@@ -1433,6 +1768,7 @@ function PropertiesPanel:_buildSingleSections(node)
 					local b2, c2 = Widgets.textInput({
 						text = Util.fmt(isX and get().X.Offset or get().Y.Offset),
 						align = Enum.TextXAlignment.Center, size = UDim2.new(0.5, -2, 1, 0),
+						scrub = self:_scrub({ min = 0 }),
 						onCommit = function(t)
 							local ud = get()
 							local n = Util.toNumber(t, isX and ud.X.Offset or ud.Y.Offset)
@@ -1462,9 +1798,12 @@ function PropertiesPanel:_buildSingleSections(node)
 				enumOptions(Enum.VerticalAlignment, { "Top", "Center", "Bottom" }), "VerticalAlignment", { targetId = mod.id })
 		end
 
-		-- Padding (simple X/Y + expandable per-side 2×2; auto-manages UIPadding).
-		self:_paddingControls(layoutSection.content, pid)
 	end
+
+	-- Padding (simple X/Y + expandable per-side 2×2; auto-manages UIPadding).
+	-- Not gated on container-ness: UIPadding is valid on ANY GuiObject (it pads
+	-- text content too), and auto-layout objects in particular need it.
+	self:_paddingControls(layoutSection.content, pid)
 
 	-- Advanced: the raw scale+offset behind the Figma-style px fields, plus extra
 	-- Roblox properties not surfaced elsewhere ("expose everything").
@@ -1487,6 +1826,30 @@ function PropertiesPanel:_buildSingleSections(node)
 			store:setPropCommit(pid, "AutoButtonColor", v)
 		end)
 	end
+end
+
+-- A Rect prop (SliceCenter) as two X/Y rows: the min and max corners, in image px.
+function PropertiesPanel:_rectField(parent, pid, propName)
+	local store = self.store
+	local fieldH = Theme.metrics.fieldH
+	local function get(): Rect
+		local n = store:getNode(pid)
+		local v = n and n.props[propName]
+		return (typeof(v) == "Rect") and v or Rect.new(0, 0, 0, 0)
+	end
+	local function commitPart(key: string, text: string)
+		local r = get()
+		local parts = { minX = r.Min.X, minY = r.Min.Y, maxX = r.Max.X, maxY = r.Max.Y }
+		parts[key] = math.max(0, Util.toNumber(text, parts[key]))
+		store:setPropCommit(pid, propName, Rect.new(parts.minX, parts.minY, parts.maxX, parts.maxY))
+	end
+	local w = UDim2.new(0.5, -2, 0, fieldH)
+	local _, minControl = Widgets.row("Slice min", { parent = parent, labelWidth = 64 })
+	self:_axisField(minControl, "X", function() return get().Min.X end, function(t) commitPart("minX", t) end, { width = w, scrubMin = 0 })
+	self:_axisField(minControl, "Y", function() return get().Min.Y end, function(t) commitPart("minY", t) end, { width = w, scrubMin = 0 })
+	local _, maxControl = Widgets.row("Slice max", { parent = parent, labelWidth = 64 })
+	self:_axisField(maxControl, "X", function() return get().Max.X end, function(t) commitPart("maxX", t) end, { width = w, scrubMin = 0 })
+	self:_axisField(maxControl, "Y", function() return get().Max.Y end, function(t) commitPart("maxY", t) end, { width = w, scrubMin = 0 })
 end
 
 -- Edit one endpoint color of the default 2-stop gradient.

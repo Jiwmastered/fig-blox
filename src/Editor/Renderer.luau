@@ -111,6 +111,11 @@ function Renderer:render(document)
 	live[document.id] = true
 
 	self.artboard.Name = document.name
+	-- The artboard's geometry is owned by the canvas view (world size = canvasSize);
+	-- enforce it so stray writes to the root can never wedge the artboard.
+	self.artboard.Position = UDim2.fromOffset(0, 0)
+	self.artboard.Size = UDim2.fromScale(1, 1)
+	self.artboard.AnchorPoint = Vector2.new(0, 0)
 	if document.props.BackgroundColor3 then
 		self.artboard.BackgroundColor3 = document.props.BackgroundColor3
 	end

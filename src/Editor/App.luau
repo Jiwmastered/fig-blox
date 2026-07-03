@@ -9,6 +9,8 @@ local Theme = require(FigBlox.UI.Theme)
 local Widgets = require(FigBlox.UI.Widgets)
 local Icons = require(FigBlox.UI.Icons)
 local Drag = require(FigBlox.UI.Drag)
+local Keys = require(FigBlox.UI.Keys)
+local CursorHint = require(FigBlox.UI.CursorHint)
 local Document = require(FigBlox.Core.Document)
 local Serializer = require(FigBlox.Core.Serializer)
 local Toolbar = require(FigBlox.Editor.Toolbar)
@@ -20,10 +22,25 @@ local Canvas = require(FigBlox.Editor.Canvas)
 local Selection = game:GetService("Selection")
 local StarterGui = game:GetService("StarterGui")
 local ChangeHistoryService = game:GetService("ChangeHistoryService")
-local UserInputService = game:GetService("UserInputService")
 
 local SETTING_KEY = "FigBlox_Document_v1"
-local VERSION = "v2.2"
+local VERSION = "v2.5"
+
+-- Modifier state comes from Keys, which is fed by the key catchers below
+-- (UserInputService:IsKeyDown doesn't see keys typed into a dock widget).
+local K = Enum.KeyCode
+local ctrlDown = Keys.ctrl
+local shiftDown = Keys.shift
+local altDown = Keys.alt
+-- Tool shortcuts: key -> tool (a NodeTypes kind arms draw-to-create).
+local TOOL_KEYS = {
+	[K.V] = "move", [K.H] = "hand", [K.R] = "Frame", [K.F] = "Frame",
+	[K.O] = "Ellipse", [K.T] = "Text", [K.B] = "Button", [K.I] = "Image",
+}
+local MODIFIER_KEYS = {
+	[K.LeftControl] = true, [K.RightControl] = true, [K.LeftShift] = true,
+	[K.RightShift] = true, [K.LeftAlt] = true, [K.RightAlt] = true,
+}
 
 local App = {}
 App.__index = App
@@ -38,8 +55,9 @@ function App.new(parent: Instance, store, plugin: Plugin)
 
 	self:_restore()
 	self:_build()
-	-- Bound once (not in _build) so theme rebuilds don't stack duplicate handlers.
-	self:_bindShortcuts(self.parent)
+	-- Focus tracking for the debug chip is bound once; the keyboard catchers are
+	-- (re)bound inside _build because they attach to frames recreated on theme rebuild.
+	self:_bindFocusDebug(self.parent)
 
 	self._themeSub = Theme.changed:Connect(function()
 		self:_rebuild()
@@ -169,6 +187,21 @@ function App:_applyImported(doc)
 	end)
 end
 
+-- Update the bottom-left debug readout. `event` (optional) is the latest input event
+-- string; the focus state colors the chip green (reading keys) or red (ignoring them).
+function App:_updateInputDebug(event: string?)
+	if event then
+		self._lastInputEvent = event
+	end
+	local lbl = self.inputDebug
+	if not lbl then
+		return
+	end
+	local focused = self._widgetFocused
+	lbl.TextColor3 = focused and Color3.fromRGB(120, 210, 140) or Color3.fromRGB(225, 130, 130)
+	lbl.Text = "focus " .. (focused and "ON" or "off") .. (self._lastInputEvent and ("  ·  " .. self._lastInputEvent) or "")
+end
+
 -- The "?" panel: every keyboard shortcut, grouped, with the plugin version.
 function App:_showHelp()
 	Widgets.helpModal({
@@ -198,8 +231,10 @@ function App:_showHelp()
 				{ "Ctrl+Shift+] / [", "Bring to front / send to back" },
 			} },
 			{ heading = "Selection & nav", rows = {
+				{ "Click", "Select top-level object" },
+				{ "Double-click", "Drill into child / edit text" },
+				{ "Ctrl+click", "Select deepest object directly" },
 				{ "Shift+click / drag", "Add to / bulk select" },
-				{ "Double-click", "Drill in / edit text" },
 				{ "Enter / Esc", "Drill in / step out" },
 				{ "Tab / Shift+Tab", "Next / previous sibling" },
 				{ "Arrows", "Nudge 1px (Shift = 10px)" },
@@ -366,6 +401,19 @@ function App:_build()
 		Parent = root,
 	})
 	Drag.setLayer(dragLayer)
+	self.dragLayer = dragLayer
+
+	-- Context-cursor layer: below popups/drag, above everything interactive.
+	local hintLayer = Create("Frame", {
+		Name = "CursorHintLayer",
+		BackgroundTransparency = 1,
+		Active = false,
+		Size = UDim2.fromScale(1, 1),
+		ZIndex = 390,
+		Parent = root,
+	})
+	CursorHint.setLayer(hintLayer)
+	CursorHint.setDragLayer(dragLayer)
 
 	-- Version stamp in the bottom-right corner (non-interactive; above panels but
 	-- below popups/drag so it never blocks input).
@@ -386,6 +434,28 @@ function App:_build()
 		Parent = root,
 	})
 
+	-- Debug: a tiny bottom-left readout of the focus gate + last input event, so the
+	-- "is the plugin reading my keys?" behavior is visible at a glance.
+	self.inputDebug = Create("TextLabel", {
+		Name = "InputDebug",
+		Text = "focus —",
+		Active = false,
+		BackgroundColor3 = pal.panelBg,
+		BackgroundTransparency = 0.2,
+		FontFace = Theme.font.regular,
+		TextSize = 11,
+		TextColor3 = pal.subText,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Center,
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.new(0, 8, 1, -6),
+		Size = UDim2.fromOffset(200, 18),
+		ZIndex = 90,
+		Parent = root,
+		Children = { Widgets.corner(4), Widgets.stroke(pal.border, 1), Widgets.padding({ left = 6, right = 6 }) },
+	})
+	self:_updateInputDebug()
+
 	-- Panels
 	local actions = self:_actions()
 	self.toolbar = Toolbar.new(toolbarContainer, self.store, actions)
@@ -394,6 +464,8 @@ function App:_build()
 	self:_buildRightTabs(rightPanel, actions)
 
 	self:_layout(false)
+	-- Bind keyboard catchers to the now-created surfaces (canvas catcher, panels, root).
+	self:_attachKeyCatchers()
 end
 
 -- The right panel switches between the inspector (Design) and a browser of the
@@ -562,170 +634,184 @@ function App:_bindPanelResize(grip)
 	end)
 end
 
-function App:_bindShortcuts(widget)
+-- Track window focus purely for the debug chip (input delivery itself is handled by
+-- the per-frame catchers below, which only fire while the widget is focused).
+function App:_bindFocusDebug(widget)
+	self._widgetFocused = true
+	if widget:IsA("PluginGui") then
+		table.insert(self.connections, widget.WindowFocused:Connect(function()
+			self._widgetFocused = true
+			self:_updateInputDebug("window focus")
+		end))
+		table.insert(self.connections, widget.WindowFocusReleased:Connect(function()
+			self._widgetFocused = false
+			Keys.clear() -- key-ups while unfocused are never delivered; don't let modifiers stick
+			self:_updateInputDebug("window blur")
+		end))
+	end
+end
+
+-- Attach the keyboard handler to the widget's main surfaces. A GuiObject's
+-- InputBegan delivers keyboard events only while the widget itself is focused (the
+-- user has clicked into it) — the reliable, focus-scoped path. UserInputService is
+-- deliberately NOT used: in Studio it only delivers input while the 3D *viewport* is
+-- focused, which is exactly backwards for a dock widget. Re-attached every build
+-- because the frames are recreated on a theme rebuild.
+function App:_attachKeyCatchers()
+	if self._keyConns then
+		for _, c in ipairs(self._keyConns) do
+			c:Disconnect()
+		end
+	end
+	self._keyConns = {}
+
+	-- The surfaces a click can land on (each is the focusable target for keys typed
+	-- right after). No event bubbling, so we bind to all of them.
+	local targets = { self.root }
+	if self.canvas then
+		table.insert(targets, self.canvas.catcher)
+	end
+	table.insert(targets, self.leftPanel)
+	table.insert(targets, self.rightPanel)
+	for _, panel in ipairs({ self.layers, self.properties, self.workspacePanel }) do
+		if panel and panel.scroller then
+			table.insert(targets, panel.scroller)
+		end
+	end
+
+	for _, t in ipairs(targets) do
+		if t then
+			table.insert(self._keyConns, t.InputBegan:Connect(function(input)
+				Keys.press(input) -- track modifier state for Ctrl/Shift/Alt-clicks & combos
+				self:_handleKey(input)
+			end))
+			table.insert(self._keyConns, t.InputEnded:Connect(function(input)
+				Keys.release(input)
+			end))
+		end
+	end
+
+	-- The drag layer covers everything while a drag is active; feed key state only
+	-- (no shortcuts mid-drag) so holding/releasing Shift or Alt during a drag works.
+	if self.dragLayer then
+		table.insert(self._keyConns, self.dragLayer.InputBegan:Connect(Keys.press))
+		table.insert(self._keyConns, self.dragLayer.InputEnded:Connect(Keys.release))
+	end
+end
+
+-- Run a keyboard shortcut from a GuiObject InputBegan. Only keyboard inputs reach
+-- here, and only while focused; a focused TextBox swallows keys itself, so typing in
+-- a rename/property field never triggers a shortcut (no gameProcessed check needed).
+function App:_handleKey(input)
+	if input.UserInputType ~= Enum.UserInputType.Keyboard then
+		return
+	end
 	local store = self.store
-	local K = Enum.KeyCode
-	local function ctrl()
-		return UserInputService:IsKeyDown(K.LeftControl) or UserInputService:IsKeyDown(K.RightControl)
+	local key = input.KeyCode
+	-- One physical keypress is delivered to EVERY surface under the mouse (the
+	-- canvas catcher AND the root beneath it, a panel AND its scroller), and the
+	-- catchers bind them all — so without dedup each shortcut ran twice (Ctrl+D
+	-- duplicated 2×, arrows nudged 2px, Esc stepped out two levels, double undo…).
+	-- The same event carries the same InputObject; a tiny same-key window covers
+	-- any path that delivers a fresh object.
+	local now = os.clock()
+	if input == self._lastKeyEvent or (key == self._lastKeyCode and now - (self._lastKeyT or 0) < 0.03) then
+		return
 	end
-	local function shift()
-		return UserInputService:IsKeyDown(K.LeftShift) or UserInputService:IsKeyDown(K.RightShift)
+	self._lastKeyEvent = input
+	self._lastKeyCode = key
+	self._lastKeyT = now
+	if MODIFIER_KEYS[key] then
+		return -- ignore the bare modifier keys themselves
 	end
-	local function alt()
-		return UserInputService:IsKeyDown(K.LeftAlt) or UserInputService:IsKeyDown(K.RightAlt)
-	end
+	self:_updateInputDebug("key " .. key.Name)
 	local function primaryId()
 		local p = store:primary()
 		return p and p.id
 	end
 
-	-- Tool shortcuts: key -> tool (a NodeTypes kind arms draw-to-create).
-	local toolKeys = {
-		[K.V] = "move",
-		[K.H] = "hand",
-		[K.R] = "Frame",
-		[K.F] = "Frame",
-		[K.O] = "Ellipse",
-		[K.T] = "Text",
-		[K.B] = "Button",
-		[K.I] = "Image",
-	}
-
-	-- A DockWidgetPluginGui's own InputBegan does NOT reliably deliver keyboard
-	-- events, so shortcuts are read from UserInputService and gated on the plugin
-	-- being "focused". Focus follows where the user last clicked: a mouse-down inside
-	-- the widget focuses it; a mouse-down anywhere else (e.g. the 3D viewport) releases
-	-- it, so plugin shortcuts never fire while you're working outside the plugin. This
-	-- replaces the old mouse-OVER gate, which leaked keys whenever the cursor happened
-	-- to rest over the docked panel. gameProcessed is true while a TextBox (rename /
-	-- property field) is capturing keys, so typing never triggers tools.
-	-- WindowFocused/Released is the only signal that covers clicking into ANY other
-	-- Studio window (3D viewport, Explorer, Properties, Output, the script editor) —
-	-- UserInputService never sees those clicks, so a mouse-only gate leaks keys there.
-	-- The mouse-inside re-check below is a backup for a slow/missed focus event.
-	self._widgetFocused = true -- assume focused (the user just interacted to open it)
-	if widget:IsA("PluginGui") then
-		table.insert(self.connections, widget.WindowFocused:Connect(function()
-			self._widgetFocused = true
-		end))
-		table.insert(self.connections, widget.WindowFocusReleased:Connect(function()
-			self._widgetFocused = false
-		end))
-	end
-
-	local function mouseInsideWidget(): boolean
-		if not widget:IsA("PluginGui") then
-			return true
-		end
-		local m = widget:GetRelativeMousePosition()
-		local sz = widget.AbsoluteSize
-		return m.X >= 0 and m.Y >= 0 and m.X <= sz.X and m.Y <= sz.Y
-	end
-
-	self._shortcutConn = UserInputService.InputBegan:Connect(function(input, gameProcessed)
-		local it = input.UserInputType
-		if it == Enum.UserInputType.MouseButton1
-			or it == Enum.UserInputType.MouseButton2
-			or it == Enum.UserInputType.MouseButton3
-		then
-			-- Re-evaluate focus from where this click landed.
-			self._widgetFocused = mouseInsideWidget()
-			return
-		end
-		if it ~= Enum.UserInputType.Keyboard then
-			return
-		end
-		if gameProcessed then
-			return -- a TextBox (rename / property field) is capturing keys
-		end
-		if not self._widgetFocused then
-			return
-		end
-		local key = input.KeyCode
-
-		if ctrl() then
-			if key == K.Z then
-				if shift() then store:redo() else store:undo() end
-			elseif key == K.Y then
-				store:redo()
-			elseif key == K.D then
-				store:duplicateSelection()
-			elseif key == K.C then
-				if alt() then store:copyProperties() else store:copySelection() end
-			elseif key == K.X then
-				store:cutSelection()
-			elseif key == K.V then
-				if alt() then -- Ctrl+Alt+V = paste properties (Figma)
-					store:pasteProperties()
-				else
-					store:paste(shift()) -- Ctrl+Shift+V = paste in place
-				end
-			elseif key == K.G then
-				if shift() then
-					store:ungroupSelection()
-				else
-					store:groupSelection()
-				end
-			elseif key == K.A then
-				store:selectAll()
-			elseif key == K.RightBracket then
-				local id = primaryId()
-				if id then
-					if shift() then store:bringToFront(id) else store:reorder(id, 1) end
-				end
-			elseif key == K.LeftBracket then
-				local id = primaryId()
-				if id then
-					if shift() then store:sendToBack(id) else store:reorder(id, -1) end
-				end
-			elseif key == K.Equals or key == K.KeypadPlus then
-				if self.canvas then self.canvas:zoomBy(1.2) end
-			elseif key == K.Minus or key == K.KeypadMinus then
-				if self.canvas then self.canvas:zoomBy(1 / 1.2) end
-			elseif key == K.Zero then
-				if self.canvas then self.canvas:setZoom(1) end
-			end
-			return
-		end
-
-		if key == K.Delete or key == K.Backspace then
-			store:deleteSelection()
-		elseif key == K.Escape then
-			if store:primary() then
-				store:selectParent() -- step out one level (clears at top level)
-			else
-				store:clearSelection()
-			end
-		elseif key == K.Return or key == K.KeypadEnter then
-			if shift() then
-				store:selectParent()
-			else
-				store:drillSelection()
-			end
-		elseif key == K.Tab then
-			store:selectSibling(shift() and -1 or 1)
-		elseif key == K.Up then
-			store:nudgeSelection(0, shift() and -10 or -1)
-		elseif key == K.Down then
-			store:nudgeSelection(0, shift() and 10 or 1)
-		elseif key == K.Left then
-			store:nudgeSelection(shift() and -10 or -1, 0)
-		elseif key == K.Right then
-			store:nudgeSelection(shift() and 10 or 1, 0)
-		elseif shift() and key == K.One then
-			if self.canvas then self.canvas:fitView() end
-		elseif shift() and key == K.Zero then
-			if self.canvas then self.canvas:setZoom(1) end
-		elseif shift() and key == K.A then
-			store:applyAutoLayout() -- Figma: add auto layout / wrap selection in one
+	if ctrlDown() then
+		if key == K.Z then
+			if shiftDown() then store:redo() else store:undo() end
+		elseif key == K.Y then
+			store:redo()
 		elseif key == K.D then
-			store:duplicateSelection() -- single-key alternative to Ctrl+D
+			store:duplicateSelection()
+		elseif key == K.C then
+			if altDown() then store:copyProperties() else store:copySelection() end
+		elseif key == K.X then
+			store:cutSelection()
+		elseif key == K.V then
+			if altDown() then -- Ctrl+Alt+V = paste properties (Figma)
+				store:pasteProperties()
+			else
+				store:paste(shiftDown()) -- Ctrl+Shift+V = paste in place
+			end
 		elseif key == K.G then
-			store:groupSelection() -- single-key alternative to Ctrl+G
-		elseif toolKeys[key] then
-			store:setTool(toolKeys[key])
+			if shiftDown() then
+				store:ungroupSelection()
+			else
+				store:groupSelection()
+			end
+		elseif key == K.A then
+			store:selectAll()
+		elseif key == K.RightBracket then
+			local id = primaryId()
+			if id then
+				if shiftDown() then store:bringToFront(id) else store:reorder(id, 1) end
+			end
+		elseif key == K.LeftBracket then
+			local id = primaryId()
+			if id then
+				if shiftDown() then store:sendToBack(id) else store:reorder(id, -1) end
+			end
+		elseif key == K.Equals or key == K.KeypadPlus then
+			if self.canvas then self.canvas:zoomBy(1.2) end
+		elseif key == K.Minus or key == K.KeypadMinus then
+			if self.canvas then self.canvas:zoomBy(1 / 1.2) end
+		elseif key == K.Zero then
+			if self.canvas then self.canvas:setZoom(1) end
 		end
-	end)
+		return
+	end
+
+	if key == K.Delete or key == K.Backspace then
+		store:deleteSelection()
+	elseif key == K.Escape then
+		if store:primary() then
+			store:selectParent() -- step out one level (clears at top level)
+		else
+			store:clearSelection()
+		end
+	elseif key == K.Return or key == K.KeypadEnter then
+		if shiftDown() then
+			store:selectParent()
+		else
+			store:drillSelection()
+		end
+	elseif key == K.Tab then
+		store:selectSibling(shiftDown() and -1 or 1)
+	elseif key == K.Up then
+		store:nudgeSelection(0, shiftDown() and -10 or -1)
+	elseif key == K.Down then
+		store:nudgeSelection(0, shiftDown() and 10 or 1)
+	elseif key == K.Left then
+		store:nudgeSelection(shiftDown() and -10 or -1, 0)
+	elseif key == K.Right then
+		store:nudgeSelection(shiftDown() and 10 or 1, 0)
+	elseif shiftDown() and key == K.One then
+		if self.canvas then self.canvas:fitView() end
+	elseif shiftDown() and key == K.Zero then
+		if self.canvas then self.canvas:setZoom(1) end
+	elseif shiftDown() and key == K.A then
+		store:applyAutoLayout() -- Figma: add auto layout / wrap selection in one
+	elseif key == K.D then
+		store:duplicateSelection() -- single-key alternative to Ctrl+D
+	elseif key == K.G then
+		store:groupSelection() -- single-key alternative to Ctrl+G
+	elseif TOOL_KEYS[key] then
+		store:setTool(TOOL_KEYS[key])
+	end
 end
 
 function App:_rebuild()
@@ -764,8 +850,11 @@ function App:destroy()
 	if self._saveSub then
 		self._saveSub:Disconnect()
 	end
-	if self._shortcutConn then
-		self._shortcutConn:Disconnect()
+	if self._keyConns then
+		for _, conn in ipairs(self._keyConns) do
+			conn:Disconnect()
+		end
+		table.clear(self._keyConns)
 	end
 	for _, conn in ipairs(self.connections) do
 		conn:Disconnect()

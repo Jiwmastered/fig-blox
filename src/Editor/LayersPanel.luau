@@ -10,17 +10,7 @@ local Drag = require(FigBlox.UI.Drag)
 local Icons = require(FigBlox.UI.Icons)
 local Document = require(FigBlox.Core.Document)
 local NodeTypes = require(FigBlox.Core.NodeTypes)
-
-local UserInputService = game:GetService("UserInputService")
-
-local function modDown(...): boolean
-	for _, k in ipairs({ ... }) do
-		if UserInputService:IsKeyDown(k) then
-			return true
-		end
-	end
-	return false
-end
+local Keys = require(FigBlox.UI.Keys)
 
 -- Per-kind accent colors so the tree reads at a glance (Figma color-codes object
 -- types similarly). Modifiers are muted; unknown kinds fall back to neutral.
@@ -402,8 +392,8 @@ function LayersPanel:_buildRow(node, depth: number, order: number, isRoot: boole
 		local isDouble = now - lastClick < 0.32
 		lastClick = now
 
-		local shift = modDown(Enum.KeyCode.LeftShift, Enum.KeyCode.RightShift)
-		local ctrl = modDown(Enum.KeyCode.LeftControl, Enum.KeyCode.RightControl, Enum.KeyCode.LeftMeta, Enum.KeyCode.RightMeta)
+		local shift = Keys.shift()
+		local ctrl = Keys.ctrl()
 
 		if isDouble and store:isSelected(node.id) and not shift and not ctrl then
 			self:_startRename(node, nameLabel)

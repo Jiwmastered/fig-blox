@@ -25,32 +25,18 @@ local Document = require(FigBlox.Core.Document)
 local Renderer = require(FigBlox.Editor.Renderer)
 local Handles = require(FigBlox.Editor.Handles)
 local Snap = require(FigBlox.Editor.Snap)
-
-local UserInputService = game:GetService("UserInputService")
+local Keys = require(FigBlox.UI.Keys)
+local CursorHint = require(FigBlox.UI.CursorHint)
 
 local Canvas = {}
 Canvas.__index = Canvas
 
-local function keyDown(...)
-	for _, k in ipairs({ ... }) do
-		if UserInputService:IsKeyDown(k) then
-			return true
-		end
-	end
-	return false
-end
-local function shiftHeld()
-	return keyDown(Enum.KeyCode.LeftShift, Enum.KeyCode.RightShift)
-end
-local function ctrlHeld()
-	return keyDown(Enum.KeyCode.LeftControl, Enum.KeyCode.RightControl)
-end
-local function altHeld()
-	return keyDown(Enum.KeyCode.LeftAlt, Enum.KeyCode.RightAlt)
-end
-local function spaceHeld()
-	return keyDown(Enum.KeyCode.Space)
-end
+-- Modifier state via Keys (UserInputService:IsKeyDown doesn't see keys typed
+-- into a dock widget; App feeds the widget's key events into Keys).
+local shiftHeld = Keys.shift
+local ctrlHeld = Keys.ctrl
+local altHeld = Keys.alt
+local spaceHeld = Keys.space
 
 local function rectOf(inst: Instance)
 	return { x = inst.AbsolutePosition.X, y = inst.AbsolutePosition.Y, w = inst.AbsoluteSize.X, h = inst.AbsoluteSize.Y }
@@ -136,6 +122,9 @@ function Canvas.new(container: Instance, store)
 
 	self._sub = store:subscribe(function(tag)
 		if tag == "document" then
+			-- canvasSize lives in the document, so any document change (undo/redo,
+			-- panel edits) must also re-lay-out the world/artboard, not just re-render.
+			self:applyView()
 			self.renderer:render(store.document)
 			self.handles:update()
 			self:_renderHover()
@@ -361,7 +350,12 @@ end
 function Canvas:_renderCanvasHandles()
 	self.canvasHandles:ClearAllChildren()
 	self._cvRepos = nil
-	if #self.store.selection > 0 then
+	-- Shown when nothing is selected, and also when the Screen root itself is the
+	-- selection — the root's "resize" IS the canvas size (its props.Size is
+	-- meaningless; regular object handles would write junk straight to the artboard).
+	local sel = self.store.selection
+	local rootOnly = #sel == 1 and sel[1] == self.store.document.id
+	if #sel > 0 and not rootOnly then
 		return
 	end
 	local pal = Theme.palette()
@@ -380,6 +374,7 @@ function Canvas:_renderCanvasHandles()
 		})
 		table.insert(frames, { frame = handle, kind = kind })
 		self:_bindCanvasResize(handle, kind)
+		CursorHint.bind(handle, "resize", kind == "r" and 0 or kind == "b" and 90 or 45)
 	end
 	self._cvRepos = function()
 		local rp = self.artboard.AbsolutePosition - self.viewport.AbsolutePosition
@@ -633,6 +628,11 @@ function Canvas:_beginMove(startMouse: Vector2, input: InputObject)
 		self.hover:ClearAllChildren()
 		if recorded then
 			self:_finishReparent(sel, lastPos, exclude)
+			-- Re-solve each node's stored constraints from its new rect so the move
+			-- doesn't drift a Scale/Center constraint into a hybrid (same undo step).
+			for _, node in ipairs(sel) do
+				store:reapplyConstraints(node.id)
+			end
 			self.store:flush() -- refresh layers + inspector after the quiet drag
 		end
 	end)
@@ -962,22 +962,24 @@ function Canvas:_bindInput()
 				return
 			end
 
-			-- Double-click a text object edits its text inline on the canvas.
-			if isDouble and not ctrlHeld() then
-				local hn = store:getNode(hit)
-				if hn and (hn.className == "TextLabel" or hn.className == "TextButton" or hn.className == "TextBox") then
-					store:selectOnly(hit)
-					self:_beginTextEdit(hit)
-					return
-				end
-			end
-
 			local target
 			if ctrlHeld() then
 				target = hit -- deepest node
 				store:syncContextTo(target) -- keep clicking at this depth afterwards
 			else
 				target = store:resolveClick(hit, { double = isDouble })
+			end
+
+			-- Double-click on a text object that can't drill any deeper (it was already
+			-- selected by the first click) edits its text inline — Figma's
+			-- "double-click again to edit".
+			if isDouble and not ctrlHeld() and not shiftHeld() and store:isSelected(target) then
+				local tn = store:getNode(target)
+				if tn and (tn.className == "TextLabel" or tn.className == "TextButton" or tn.className == "TextBox") then
+					store:selectOnly(target)
+					self:_beginTextEdit(target)
+					return
+				end
 			end
 
 			-- Clicking the empty background of the frame you're already inside starts

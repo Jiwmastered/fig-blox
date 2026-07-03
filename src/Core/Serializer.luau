@@ -145,6 +145,8 @@ local function encodeValue(v: any): any
 		return { _t = "UDim", v = { v.Scale, v.Offset } }
 	elseif t == "Vector2" then
 		return { _t = "Vector2", v = { v.X, v.Y } }
+	elseif t == "Rect" then
+		return { _t = "Rect", v = { v.Min.X, v.Min.Y, v.Max.X, v.Max.Y } }
 	elseif t == "Color3" then
 		return { _t = "Color3", v = { v.R, v.G, v.B } }
 	elseif t == "EnumItem" then
@@ -179,6 +181,8 @@ local function decodeValue(v: any): any
 		return UDim.new(v.v[1], v.v[2])
 	elseif t == "Vector2" then
 		return Vector2.new(v.v[1], v.v[2])
+	elseif t == "Rect" then
+		return Rect.new(v.v[1], v.v[2], v.v[3], v.v[4])
 	elseif t == "Color3" then
 		return Color3.new(v.v[1], v.v[2], v.v[3])
 	elseif t == "Enum" then
@@ -226,6 +230,7 @@ local function encodeNode(node): any
 		name = node.name,
 		locked = node.locked or false,
 		isGroup = node.isGroup or nil,
+		constraints = node.constraints or nil, -- plain string table; JSON-safe as-is
 		props = props,
 		children = children,
 	}
@@ -257,6 +262,7 @@ local function decodeNode(data): any
 		name = data.name or data.kind,
 		locked = data.locked or false,
 		isGroup = data.isGroup or nil,
+		constraints = (type(data.constraints) == "table") and data.constraints or nil,
 		props = props,
 		children = children,
 	}

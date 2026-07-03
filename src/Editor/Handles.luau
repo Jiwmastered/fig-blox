@@ -13,15 +13,12 @@ local Drag = require(FigBlox.UI.Drag)
 local Util = require(FigBlox.Core.Util)
 local Document = require(FigBlox.Core.Document)
 local Snap = require(FigBlox.Editor.Snap)
+local Keys = require(FigBlox.UI.Keys)
+local CursorHint = require(FigBlox.UI.CursorHint)
 
-local UserInputService = game:GetService("UserInputService")
-
-local function altHeld()
-	return UserInputService:IsKeyDown(Enum.KeyCode.LeftAlt) or UserInputService:IsKeyDown(Enum.KeyCode.RightAlt)
-end
-local function shiftHeld()
-	return UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) or UserInputService:IsKeyDown(Enum.KeyCode.RightShift)
-end
+-- Modifier state via Keys (IsKeyDown doesn't see keys typed into a dock widget).
+local altHeld = Keys.alt
+local shiftHeld = Keys.shift
 
 local Handles = {}
 Handles.__index = Handles
@@ -149,6 +146,10 @@ function Handles:_buildResizeHandles(node, inst: Instance, pal)
 			Children = { Widgets.corner(2), Widgets.stroke(pal.accent, 1.5) },
 		})
 		table.insert(handles, { frame = handle, spec = spec })
+		-- Resize cursor aimed along the handle's pull direction (plus the node's
+		-- own rotation so a rotated element's edge handles still read correctly).
+		CursorHint.bind(handle, "resize",
+			math.deg(math.atan2(spec.a.Y - 0.5, spec.a.X - 0.5)) + (node.props.Rotation or 0))
 
 		handle.InputBegan:Connect(function(input)
 			if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
@@ -266,6 +267,20 @@ function Handles:_buildResizeHandles(node, inst: Instance, pal)
 				if nh < 2 then
 					nh = 2
 				end
+
+				-- Rotated: Roblox rotates about the CENTER, so keeping the un-rotated
+				-- top-left fixed (the nx/ny math above) visibly shifts the object.
+				-- Re-derive the top-left from the point that must stay pinned in world
+				-- space — the edge/corner opposite the drag (the center under Alt).
+				if rot ~= 0 then
+					local fx = altHeld() and 0 or (spec.l and 0.5 or (spec.r and -0.5 or 0))
+					local fy = altHeld() and 0 or (spec.t and 0.5 or (spec.b and -0.5 or 0))
+					local dxc = fx * (startW - nw)
+					local dyc = fy * (startH - nh)
+					local cx = (startX + startW / 2) + dxc * cosT - dyc * sinT
+					local cy = (startY + startH / 2) + dxc * sinT + dyc * cosT
+					nx, ny = cx - nw / 2, cy - nh / 2
+				end
 				self:_applyRect(node, parentInst, nx, ny, nw, nh, true)
 				if self.canvas then
 					self.canvas:drawGuides(guides)
@@ -274,6 +289,11 @@ function Handles:_buildResizeHandles(node, inst: Instance, pal)
 			end, function()
 				if self.canvas then
 					self.canvas:drawGuides({})
+				end
+				if recorded then
+					-- Keep the node's stored constraint modes true to its new rect
+					-- (same undo step as the resize).
+					self.store:reapplyConstraints(node.id)
 				end
 				self.store:flush() -- refresh panels after the quiet resize
 			end)
@@ -301,6 +321,7 @@ function Handles:_buildGroupResizeHandles(sel, pal)
 			Children = { Widgets.corner(2), Widgets.stroke(pal.accent, 1.5) },
 		})
 		table.insert(groupHandles, { frame = handle, spec = spec })
+		CursorHint.bind(handle, "resize", math.deg(math.atan2(spec.a.Y - 0.5, spec.a.X - 0.5)))
 
 		handle.InputBegan:Connect(function(input)
 			if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
@@ -354,6 +375,11 @@ function Handles:_buildGroupResizeHandles(sel, pal)
 				end
 				self:reposition()
 			end, function()
+				if recorded then
+					for _, it in ipairs(items) do
+						self.store:reapplyConstraints(it.node.id)
+					end
+				end
 				self.store:flush() -- refresh panels after the quiet group resize
 			end)
 		end)
@@ -375,6 +401,7 @@ function Handles:_buildRotateHandle(node, inst: Instance, pal)
 		Parent = self.layer,
 		Children = { Widgets.corner(99), Widgets.stroke(Color3.new(1, 1, 1), 1.5) },
 	})
+	CursorHint.bind(handle, "rotate")
 
 	handle.InputBegan:Connect(function(input)
 		if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
@@ -421,6 +448,7 @@ function Handles:_buildCornerHandle(node, inst: Instance, cornerMod)
 		Parent = self.layer,
 		Children = { Widgets.corner(1), Widgets.stroke(Color3.new(1, 1, 1), 1.5) },
 	})
+	CursorHint.bind(handle, "scrub", 45)
 	handle.InputBegan:Connect(function(input)
 		if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
 			return
@@ -454,9 +482,17 @@ end
 
 function Handles:update()
 	self.layer:ClearAllChildren()
+	CursorHint.hide() -- a hovered handle may have just been destroyed (no MouseLeave)
 	self._repos = nil -- the old closure references now-destroyed frames
 	local store = self.store
-	local sel = store:getSelectedNodes()
+	local sel = {}
+	for _, node in ipairs(store:getSelectedNodes()) do
+		-- The Screen root gets no transform handles: its size IS the canvas size,
+		-- which the Canvas's own artboard handles (and the Design panel) drive.
+		if node ~= store.document then
+			table.insert(sel, node)
+		end
+	end
 	if #sel == 0 then
 		return
 	end

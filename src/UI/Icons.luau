@@ -506,6 +506,18 @@ function Icons.help(color)
 	return c
 end
 
+-- Double-headed arrow (↔). Rotate the returned frame to point it any direction
+-- (resize cursors, number scrubbing).
+function Icons.resizeArrow(color)
+	local c = host()
+	seg(c, color, 0.5, 0.5, 0.9, 0) -- shaft
+	seg(c, color, 0.14, 0.42, 0.24, -45) -- left barbs
+	seg(c, color, 0.14, 0.58, 0.24, 45)
+	seg(c, color, 0.86, 0.42, 0.24, 45) -- right barbs
+	seg(c, color, 0.86, 0.58, 0.24, -45)
+	return c
+end
+
 function Icons.get(name: string)
 	return (Icons :: any)[name]
 end

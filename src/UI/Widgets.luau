@@ -7,6 +7,8 @@ local Create = require(FigBlox.UI.Create)
 local Theme = require(FigBlox.UI.Theme)
 local Drag = require(FigBlox.UI.Drag)
 local Icons = require(FigBlox.UI.Icons)
+local CursorHint = require(FigBlox.UI.CursorHint)
+local Keys = require(FigBlox.UI.Keys)
 local Util = require(FigBlox.Core.Util)
 
 local Widgets = {}
@@ -111,10 +113,13 @@ function Widgets.popup(trigger: GuiObject, width: number, height: number, builde
 	local function close()
 		Widgets.closePopups()
 	end
-	-- Close only on a press that lands OUTSIDE the panel. The panel is Active, so any
-	-- click on it is sunk and never reaches the backdrop — only true outside clicks do.
-	-- A short open guard ignores the very first input, so the same physical click that
-	-- opened the popup can't immediately close it (the old "closes right after click").
+	-- Close only on a press that lands OUTSIDE the panel. Don't rely on Active
+	-- sinking: the backdrop's InputBegan also fires for presses over its own
+	-- descendants (plain Active frames inside the panel don't sink them), so
+	-- hit-test the press against the panel rect and ignore inside presses —
+	-- that's what closed the color picker when clicking inside it.
+	-- A short open guard ignores the very first input, so the same physical click
+	-- that opened the popup can't immediately close it.
 	local openedAt = os.clock()
 	backdrop.InputBegan:Connect(function(input)
 		if os.clock() - openedAt < 0.15 then
@@ -123,6 +128,11 @@ function Widgets.popup(trigger: GuiObject, width: number, height: number, builde
 		if input.UserInputType == Enum.UserInputType.MouseButton1
 			or input.UserInputType == Enum.UserInputType.MouseButton2
 		then
+			local p = input.Position
+			local ap, as = panel.AbsolutePosition, panel.AbsoluteSize
+			if Util.pointInRect(p.X, p.Y, ap.X, ap.Y, as.X, as.Y) then
+				return
+			end
 			close()
 		end
 	end)
@@ -350,6 +360,107 @@ function Widgets.dialog(opts)
 	end
 	backdrop.MouseButton1Click:Connect(close)
 	return panel
+end
+
+-- A centered modal shell with a title bar and an X button; the body is built by
+-- opts.build(content, close). Unlike dialog, a backdrop click does NOT close it
+-- (drag-heavy editors live inside — a drag slipping off the panel must not
+-- destroy it); only the X or the builder's own buttons do.
+function Widgets.modal(opts)
+	Widgets.closePopups()
+	if not overlay then
+		return
+	end
+	local pal = Theme.palette()
+	local backdrop = Create("TextButton", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = Color3.new(0, 0, 0),
+		BackgroundTransparency = 0.45,
+		Text = "",
+		AutoButtonColor = false,
+		ZIndex = 600,
+		Parent = overlay,
+	})
+	activePopup = backdrop
+	local function close()
+		Widgets.closePopups()
+	end
+
+	local titleH = 34
+	local panel = Create("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(opts.width or 360, opts.height or 420),
+		BackgroundColor3 = pal.panelBg,
+		Active = true,
+		ZIndex = 601,
+		Parent = backdrop,
+		Children = { Widgets.corner(8), Widgets.stroke(pal.border, 1) },
+	})
+	Create("TextLabel", {
+		Text = opts.title or "",
+		BackgroundTransparency = 1,
+		FontFace = Theme.font.bold,
+		TextSize = 14,
+		TextColor3 = pal.text,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Position = UDim2.fromOffset(14, 0),
+		Size = UDim2.new(1, -60, 0, titleH),
+		ZIndex = 602,
+		Parent = panel,
+	})
+	local closeBtn = Create("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		BackgroundTransparency = 1,
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -8, 0, 6),
+		Size = UDim2.fromOffset(22, 22),
+		ZIndex = 602,
+		Parent = panel,
+		Children = { Widgets.corner(4) },
+	})
+	for _, rot in ipairs({ 45, -45 }) do -- drawn X (no font glyphs)
+		Create("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.new(0.55, 0, 0, 1.6),
+			BackgroundColor3 = pal.subText,
+			BorderSizePixel = 0,
+			Rotation = rot,
+			ZIndex = 603,
+			Parent = closeBtn,
+		})
+	end
+	closeBtn.MouseEnter:Connect(function()
+		closeBtn.BackgroundTransparency = 0
+		closeBtn.BackgroundColor3 = pal.itemHover
+	end)
+	closeBtn.MouseLeave:Connect(function()
+		closeBtn.BackgroundTransparency = 1
+	end)
+	closeBtn.Activated:Connect(close)
+	Create("Frame", {
+		BackgroundColor3 = pal.divider,
+		BorderSizePixel = 0,
+		Position = UDim2.fromOffset(0, titleH),
+		Size = UDim2.new(1, 0, 0, 1),
+		ZIndex = 602,
+		Parent = panel,
+	})
+
+	local content = Create("Frame", {
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(0, titleH + 1),
+		Size = UDim2.new(1, 0, 1, -(titleH + 1)),
+		ZIndex = 602,
+		Parent = panel,
+		Children = { Widgets.padding(12) },
+	})
+	if opts.build then
+		opts.build(content, close)
+	end
+	return panel, close
 end
 
 -- A taller, scrollable info modal — used by the shortcuts/help panel. opts = {
@@ -602,7 +713,53 @@ function Widgets.iconButton(opts)
 	return btn, refresh
 end
 
+-- Figma-style number scrubbing: drag horizontally on `hotspot` to adjust a
+-- value. opts = { value(): number, apply(number), onBegin?, onEnd?, step?
+-- (units per pixel, default 1), min?, max? }. Shift ×10s the step. Shows the
+-- scrub cursor hint on hover.
+function Widgets.bindScrub(hotspot: GuiObject, opts)
+	CursorHint.bind(hotspot, "scrub")
+	hotspot.InputBegan:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+			return
+		end
+		local startX = input.Position.X
+		local startV = opts.value() or 0
+		local step = opts.step or 1
+		local began = false -- begin (undo point) lazily on the first real move
+		Drag.begin(input, function(pos)
+			if pos.X == startX and not began then
+				return
+			end
+			if not began then
+				began = true
+				if opts.onBegin then
+					opts.onBegin()
+				end
+			end
+			local mult = Keys.shift() and 10 or 1
+			local v = startV + (pos.X - startX) * step * mult
+			-- Snap to the step grid so 1px drags produce clean values.
+			v = math.floor(v / step + 0.5) * step
+			if opts.min then
+				v = math.max(opts.min, v)
+			end
+			if opts.max then
+				v = math.min(opts.max, v)
+			end
+			opts.apply(v)
+		end, function()
+			if began and opts.onEnd then
+				opts.onEnd()
+			end
+		end)
+	end)
+end
+
 -- Text input. Returns (frame, controller{ set, get }).
+-- opts.scrub (for numeric fields) = { onBegin?, onEnd?, step?, min?, max? }:
+-- adds an invisible strip on the input's left edge that scrubs the number and
+-- feeds each change through onCommit (Figma's drag-on-the-field-edge).
 function Widgets.textInput(opts)
 	opts = opts or {}
 	local pal = Theme.palette()
@@ -653,6 +810,38 @@ function Widgets.textInput(opts)
 		end,
 		box = box,
 	}
+
+	if opts.scrub then
+		local s = opts.scrub
+		local strip = Create("TextButton", {
+			Name = "ScrubStrip",
+			Text = "",
+			AutoButtonColor = false,
+			BackgroundTransparency = 1,
+			Position = UDim2.fromOffset(-6, 0), -- cancel the box's left padding
+			Size = UDim2.new(0, 12, 1, 0),
+			ZIndex = box.ZIndex + 1,
+			Parent = box,
+		})
+		Widgets.bindScrub(strip, {
+			value = function()
+				return tonumber(box.Text) or 0
+			end,
+			apply = function(v)
+				local text = Util.fmt(v)
+				controller.set(text)
+				if opts.onCommit then
+					opts.onCommit(text)
+				end
+			end,
+			onBegin = s.onBegin,
+			onEnd = s.onEnd,
+			step = s.step,
+			min = s.min,
+			max = s.max,
+		})
+	end
+
 	if opts.parent then
 		box.Parent = opts.parent
 	end
