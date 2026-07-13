@@ -29,6 +29,7 @@ local function buildInstance(node, parent: Instance)
 		local childInst = buildInstance(child, inst)
 		if childInst:IsA("GuiObject") then
 			childInst.ZIndex = index
+			childInst.LayoutOrder = index -- keep auto-layout order in the exported UI
 		end
 	end
 	inst.Parent = parent
@@ -55,6 +56,7 @@ function Serializer.toInstances(root): Instance
 		local inst = buildInstance(child, screen)
 		if inst:IsA("GuiObject") then
 			inst.ZIndex = index
+			inst.LayoutOrder = index
 		end
 	end
 	return screen

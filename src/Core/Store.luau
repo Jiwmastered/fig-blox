@@ -889,6 +889,63 @@ function Store:reorder(id: string, delta: number)
 	end)
 end
 
+-- Reorder a node among its NON-modifier siblings — i.e. its position in an
+-- auto-layout parent (renderer/exporter drive LayoutOrder from child order). `dir`
+-- is "first" | "prev" | "next" | "last". Records one undo step.
+function Store:moveLayoutOrder(id: string, dir: string)
+	local node, parent, index = Document.find(self.document, id)
+	if not (node and parent and index) then
+		return
+	end
+	local reals = {} -- raw child indices of the layout items (skip modifiers)
+	for i, c in ipairs(parent.children) do
+		if not Document.isModifier(c) then
+			table.insert(reals, i)
+		end
+	end
+	local pos
+	for p, i in ipairs(reals) do
+		if i == index then
+			pos = p
+		end
+	end
+	if not pos or #reals < 2 then
+		return
+	end
+	local target = pos
+	if dir == "first" then
+		target = 1
+	elseif dir == "prev" then
+		target = pos - 1
+	elseif dir == "next" then
+		target = pos + 1
+	elseif dir == "last" then
+		target = #reals
+	end
+	target = math.clamp(target, 1, #reals)
+	if target == pos then
+		return
+	end
+	self:action(function()
+		table.remove(parent.children, index)
+		-- Re-resolve the raw insertion slot for the wanted position among the items
+		-- that remain (modifier positions shift when the node is pulled out).
+		local reals2 = {}
+		for i, c in ipairs(parent.children) do
+			if not Document.isModifier(c) then
+				table.insert(reals2, i)
+			end
+		end
+		local insertRaw
+		if target <= #reals2 then
+			insertRaw = reals2[target]
+		else
+			insertRaw = (reals2[#reals2] or 0) + 1
+		end
+		table.insert(parent.children, insertRaw, node)
+	end)
+end
+
 function Store:bringToFront(id: string)
 	local node, parent = Document.find(self.document, id)
 	if not (node and parent) then

@@ -12,6 +12,17 @@ local Document = require(FigBlox.Core.Document)
 local NodeTypes = require(FigBlox.Core.NodeTypes)
 local Keys = require(FigBlox.UI.Keys)
 
+local TextService = game:GetService("TextService")
+
+-- Measure a row name's pixel width (row font is Gotham 13) so the tree's canvas is
+-- exactly wide enough to horizontally scroll long / deeply-nested names into view.
+local function nameWidth(name: string): number
+	local ok, size = pcall(function()
+		return TextService:GetTextSize(name, 13, Enum.Font.Gotham, Vector2.new(10000, 100))
+	end)
+	return ok and size.X or #name * 7
+end
+
 -- Per-kind accent colors so the tree reads at a glance (Figma color-codes object
 -- types similarly). Modifiers are muted; unknown kinds fall back to neutral.
 local KIND_COLORS = {
@@ -241,17 +252,20 @@ function LayersPanel:_buildRow(node, depth: number, order: number, isRoot: boole
 	local selected = store:isSelected(node.id)
 	local hidden = node.props.Visible == false
 
-	-- Row fills the panel width (scale 1) but overflows by `extra` px when its
-	-- content (indent + icon + name + controls) is wider, enabling horizontal scroll.
-	local contentW = indent + 26 + #node.name * 7 + 56
-	local extra = math.max(0, contentW - (self._panelW or 240))
+	-- Rows are a fixed offset width so the scroller has a real horizontal extent
+	-- (scale-1 rows can't scroll horizontally — they'd track the window, not the
+	-- canvas). Track the widest row's content; rebuild sets every row to that width
+	-- so backgrounds fill the full scrollable width uniformly.
+	local panelW = self._panelW or 240
+	local contentW = indent + 26 + nameWidth(node.name) + 12
+	self._maxRowW = math.max(self._maxRowW or panelW, contentW)
 	local row = Create("TextButton", {
 		Name = node.name,
 		Text = "",
 		AutoButtonColor = false,
 		BackgroundColor3 = selected and pal.selected or pal.panelBg,
 		BackgroundTransparency = selected and 0 or 1,
-		Size = UDim2.new(1, extra, 0, Theme.metrics.rowH),
+		Size = UDim2.new(0, panelW, 0, Theme.metrics.rowH),
 		LayoutOrder = order,
 		Parent = self.scroller,
 	})
@@ -342,22 +356,25 @@ function LayersPanel:_buildRow(node, depth: number, order: number, isRoot: boole
 		TextSize = 13,
 		TextColor3 = hidden and pal.dimText or pal.text,
 		TextXAlignment = Enum.TextXAlignment.Left,
-		TextTruncate = Enum.TextTruncate.AtEnd,
+		-- No truncation: the row is wide enough for the full name, revealed by
+		-- horizontal scroll (the pinned eye/lock float over the far end at rest).
 		Position = UDim2.fromOffset(indent + 26, 0),
-		Size = UDim2.new(1, -(indent + 26) - 44, 1, 0),
+		Size = UDim2.new(1, -(indent + 26) - 8, 1, 0),
 		Parent = row,
 	})
 	self.nameLabels[node.id] = nameLabel
 
-	-- visibility + lock toggles (not on the root)
+	-- visibility + lock toggles (not on the root). Pinned to the panel's right edge
+	-- (fixed offset, not the row's right) so they stay put when rows are wider than
+	-- the panel; scrolling right slides them off to reveal the rest of the name.
 	if not isRoot then
 		local eye = Create("TextButton", {
 			Text = "",
 			AutoButtonColor = false,
 			BackgroundTransparency = 1,
-			AnchorPoint = Vector2.new(1, 0),
-			Position = UDim2.new(1, -24, 0, 0),
+			Position = UDim2.fromOffset(panelW - 50, 0),
 			Size = UDim2.fromOffset(20, Theme.metrics.rowH),
+			ZIndex = 2,
 			Parent = row,
 		})
 		;(hidden and Icons.eyeOff or Icons.eye)(hidden and pal.dimText or pal.subText).Parent = eye
@@ -369,9 +386,9 @@ function LayersPanel:_buildRow(node, depth: number, order: number, isRoot: boole
 			Text = "",
 			AutoButtonColor = false,
 			BackgroundTransparency = 1,
-			AnchorPoint = Vector2.new(1, 0),
-			Position = UDim2.new(1, -4, 0, 0),
+			Position = UDim2.fromOffset(panelW - 26, 0),
 			Size = UDim2.fromOffset(20, Theme.metrics.rowH),
+			ZIndex = 2,
 			Parent = row,
 		})
 		;(node.locked and Icons.lock or Icons.unlock)(node.locked and pal.text or pal.dimText).Parent = lock
@@ -613,6 +630,16 @@ end
 
 function LayersPanel:rebuild()
 	self._viewSig = self:_viewSignature()
+	-- Preserve the scroll offset across the destroy/rebuild so expanding a node (or
+	-- any document edit) doesn't fling the tree back to the top. CanvasPosition clamps
+	-- itself to the new canvas bounds; the defer waits for AutomaticCanvasSize to settle.
+	local savedScroll = self.scroller.CanvasPosition
+	task.defer(function()
+		if self.scroller and self.scroller.Parent then
+			self.scroller.CanvasPosition = savedScroll
+		end
+	end)
+
 	for _, child in ipairs(self.scroller:GetChildren()) do
 		if child:IsA("GuiButton") then
 			child:Destroy()
@@ -625,8 +652,10 @@ function LayersPanel:rebuild()
 	local store = self.store
 	local filter = (self.filter or ""):lower()
 	local order = 0
-	-- Width the rows fill to; long content overflows past this for horizontal scroll.
+	-- Width rows are laid out at (the widest row's content, so the whole tree scrolls
+	-- horizontally as one block); _maxRowW accumulates it as rows are built.
 	self._panelW = math.max(160, self.container.AbsoluteSize.X)
+	self._maxRowW = self._panelW
 
 	if filter ~= "" then
 		-- Filtered view: show every node whose name matches, plus its ancestors for
@@ -655,21 +684,27 @@ function LayersPanel:rebuild()
 			end
 			return true
 		end)
-		return
+	else
+		Document.walk(store.document, function(node, parent, depth)
+			if Document.isModifier(node) and not store.showModifiers then
+				return true
+			end
+			order += 1
+			self:_buildRow(node, depth, order, node == store.document)
+			table.insert(self._ordered, { node = node, parent = parent, depth = depth })
+			if not store:isExpanded(node.id) then
+				return false
+			end
+			return true
+		end)
 	end
 
-	Document.walk(store.document, function(node, parent, depth)
-		if Document.isModifier(node) and not store.showModifiers then
-			return true
-		end
-		order += 1
-		self:_buildRow(node, depth, order, node == store.document)
-		table.insert(self._ordered, { node = node, parent = parent, depth = depth })
-		if not store:isExpanded(node.id) then
-			return false
-		end
-		return true
-	end)
+	-- Give every row the same width (the widest), so selection/hover backgrounds fill
+	-- the full horizontally-scrollable canvas instead of stopping at the panel edge.
+	local w = self._maxRowW
+	for _, row in pairs(self.rows) do
+		row.Size = UDim2.new(0, w, 0, Theme.metrics.rowH)
+	end
 end
 
 function LayersPanel:destroy()

@@ -25,6 +25,7 @@ local Document = require(FigBlox.Core.Document)
 local Renderer = require(FigBlox.Editor.Renderer)
 local Handles = require(FigBlox.Editor.Handles)
 local Snap = require(FigBlox.Editor.Snap)
+local Preview = require(FigBlox.Editor.Preview)
 local Keys = require(FigBlox.UI.Keys)
 local CursorHint = require(FigBlox.UI.CursorHint)
 
@@ -179,6 +180,52 @@ function Canvas:applyView()
 	else
 		self:_renderCanvasHandles()
 	end
+	-- The device preview lives in the world (pans/zooms for free); only its offset
+	-- from the artboard needs syncing when the canvas size changes.
+	if self.preview then
+		self.preview:reposition()
+	end
+end
+
+-- Toggle the on-canvas device preview (a device frame placed beside the artboard,
+-- in the world, so it pans/zooms like any other element). Returns the new state.
+function Canvas:togglePreview(): boolean
+	if self.preview then
+		self.preview:destroy()
+		self.preview = nil
+		return false
+	end
+	self.preview = Preview.new(self, self.store, function()
+		if self.preview then
+			self.preview:destroy()
+			self.preview = nil
+		end
+	end)
+	self.preview:focus()
+	return true
+end
+
+function Canvas:previewOpen(): boolean
+	return self.preview ~= nil
+end
+
+-- Pan/zoom so an arbitrary world-space rect is framed in the visible viewport gap.
+-- A world-local point (x,y) renders at pan + (x,y)*zoom, so we solve pan to center
+-- the rect. Generalizes fitView (which is this with the artboard rect).
+function Canvas:focusWorldRect(x: number, y: number, w: number, h: number)
+	local vp = self.viewport.AbsoluteSize
+	if vp.X <= 1 or vp.Y <= 1 then
+		return
+	end
+	local il, ir = self._insetL or 0, self._insetR or 0
+	local availW = math.max(1, vp.X - il - ir)
+	local margin = 64
+	local zoom = Util.clamp(math.min((availW - margin) / w, (vp.Y - margin) / h), 0.05, 8)
+	self.store:setView({
+		zoom = zoom,
+		panX = il + (availW - w * zoom) / 2 - x * zoom,
+		panY = (vp.Y - h * zoom) / 2 - y * zoom,
+	})
 end
 
 -- The side panels float over the canvas; insets tell fitView how much of the
@@ -1031,6 +1078,10 @@ function Canvas:_bindInput()
 end
 
 function Canvas:destroy()
+	if self.preview then
+		self.preview:destroy()
+		self.preview = nil
+	end
 	if self._sub then
 		self._sub:Disconnect()
 	end

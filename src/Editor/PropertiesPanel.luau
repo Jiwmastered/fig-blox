@@ -1657,6 +1657,64 @@ function PropertiesPanel:_buildSingleSections(node)
 	-- flow + padding for containers. Titled "Auto layout" only when a flow is active.
 	local hasFlow = store:getModifier(pid, "UIListLayout") or store:getModifier(pid, "UIGridLayout")
 	local layoutSection = self:_section(hasFlow and "Auto layout" or "Layout", 4)
+
+	-- Element order: when this node lives in an auto-layout parent, expose controls
+	-- to move it within the flow (first / earlier / later / last). Auto-layout order
+	-- follows the layer order, so these reorder the node among its siblings.
+	do
+		local _, parentNode = Document.find(store.document, pid)
+		local parentAuto = parentNode
+			and parentNode ~= store.document
+			and (store:getModifier(parentNode.id, "UIListLayout") or store:getModifier(parentNode.id, "UIGridLayout"))
+		if parentAuto then
+			local function orderPos(): (number, number)
+				local p = store:getParent(pid)
+				if not p then
+					return 0, 0
+				end
+				local idx, count = 0, 0
+				for _, c in ipairs(p.children) do
+					if not Document.isModifier(c) then
+						count += 1
+						if c.id == pid then
+							idx = count
+						end
+					end
+				end
+				return idx, count
+			end
+			local idx, count = orderPos()
+			local _, orderControl = Widgets.row("Order", { parent = layoutSection.content, labelWidth = 64 })
+			Widgets.iconButton({ icon = Icons.arrangeFront, parent = orderControl, layoutOrder = 1, size = fieldH, onClick = function()
+				store:moveLayoutOrder(pid, "first")
+			end })
+			Widgets.iconButton({ icon = Icons.arrangeUp, parent = orderControl, layoutOrder = 2, size = fieldH, onClick = function()
+				store:moveLayoutOrder(pid, "prev")
+			end })
+			local orderLabel = Create("TextLabel", {
+				Text = idx .. " / " .. count,
+				BackgroundTransparency = 1,
+				FontFace = Theme.font.regular,
+				TextSize = 12,
+				TextColor3 = Theme.palette().subText,
+				TextXAlignment = Enum.TextXAlignment.Center,
+				Size = UDim2.fromOffset(44, fieldH),
+				LayoutOrder = 3,
+				Parent = orderControl,
+			})
+			Widgets.iconButton({ icon = Icons.arrangeDown, parent = orderControl, layoutOrder = 4, size = fieldH, onClick = function()
+				store:moveLayoutOrder(pid, "next")
+			end })
+			Widgets.iconButton({ icon = Icons.arrangeBack, parent = orderControl, layoutOrder = 5, size = fieldH, onClick = function()
+				store:moveLayoutOrder(pid, "last")
+			end })
+			table.insert(self.updaters, function()
+				local i, n = orderPos()
+				orderLabel.Text = i .. " / " .. n
+			end)
+		end
+	end
+
 	self:_dimRow(layoutSection.content, pid, "Width", "x")
 	self:_dimRow(layoutSection.content, pid, "Height", "y")
 	-- Aspect ratio: enabling auto-calculates the ratio from the current W/H.

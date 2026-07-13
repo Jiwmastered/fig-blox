@@ -140,6 +140,11 @@ function App:_actions()
 		onHelp = function()
 			self:_showHelp()
 		end,
+		onPreview = function()
+			if self.canvas then
+				self.canvas:togglePreview()
+			end
+		end,
 		onExport = function()
 			local screen = Serializer.toInstances(store.document)
 			local target = Selection:Get()[1]
@@ -723,6 +728,12 @@ function App:_handleKey(input)
 	self._lastKeyT = now
 	if MODIFIER_KEYS[key] then
 		return -- ignore the bare modifier keys themselves
+	end
+	-- Escape closes the on-canvas device preview first (before it steps out of a
+	-- selection), so it doubles as the preview's dismiss key.
+	if key == K.Escape and self.canvas and self.canvas:previewOpen() then
+		self.canvas:togglePreview()
+		return
 	end
 	self:_updateInputDebug("key " .. key.Name)
 	local function primaryId()

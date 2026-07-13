@@ -32,7 +32,7 @@ function Toolbar.new(container: Instance, store, actions)
 
 	local left = Create("Frame", {
 		BackgroundTransparency = 1,
-		Size = UDim2.new(1, -240, 1, 0),
+		Size = UDim2.new(1, -306, 1, 0),
 		Parent = bar,
 		Children = { Widgets.hlist(4) },
 	})
@@ -40,7 +40,7 @@ function Toolbar.new(container: Instance, store, actions)
 		BackgroundTransparency = 1,
 		AnchorPoint = Vector2.new(1, 0),
 		Position = UDim2.fromScale(1, 0),
-		Size = UDim2.new(0, 234, 1, 0),
+		Size = UDim2.new(0, 300, 1, 0),
 		Parent = bar,
 		Children = {
 			Create("UIListLayout", {
@@ -122,7 +122,10 @@ function Toolbar.new(container: Instance, store, actions)
 	Widgets.button({ text = "Fit", parent = right, layoutOrder = 1, size = UDim2.fromOffset(40, Theme.metrics.fieldH + 2), onClick = actions.onFit })
 	Widgets.button({ text = "Import", parent = right, layoutOrder = 2, size = UDim2.fromOffset(56, Theme.metrics.fieldH + 2), onClick = actions.onImport })
 	Widgets.button({ text = "New", parent = right, layoutOrder = 3, size = UDim2.fromOffset(42, Theme.metrics.fieldH + 2), onClick = actions.onNew })
-	Widgets.button({ text = "Export", primary = true, parent = right, layoutOrder = 4, size = UDim2.fromOffset(56, Theme.metrics.fieldH + 2), onClick = actions.onExport })
+	if actions.onPreview then
+		Widgets.button({ text = "Preview", parent = right, layoutOrder = 4, size = UDim2.fromOffset(62, Theme.metrics.fieldH + 2), onClick = actions.onPreview })
+	end
+	Widgets.button({ text = "Export", primary = true, parent = right, layoutOrder = 5, size = UDim2.fromOffset(56, Theme.metrics.fieldH + 2), onClick = actions.onExport })
 
 	return self
 end

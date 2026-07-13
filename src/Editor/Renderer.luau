@@ -94,6 +94,10 @@ function Renderer:_reconcile(node, parentInstance: Instance, index: number, live
 	makeInert(inst)
 	if inst:IsA("GuiObject") then
 		inst.ZIndex = index
+		-- Drive UIListLayout/UIGridLayout order from the layer order too. Reconcile
+		-- reuses instances in place, so Instance child-order goes stale after a
+		-- reorder; a SortOrder.LayoutOrder layout would ignore the change without this.
+		inst.LayoutOrder = index
 	end
 	inst.Parent = parentInstance
 	live[node.id] = true
