@@ -11,6 +11,7 @@ local Icons = require(FigBlox.UI.Icons)
 local Drag = require(FigBlox.UI.Drag)
 local Keys = require(FigBlox.UI.Keys)
 local CursorHint = require(FigBlox.UI.CursorHint)
+local Toast = require(FigBlox.UI.Toast)
 local Document = require(FigBlox.Core.Document)
 local Serializer = require(FigBlox.Core.Serializer)
 local Toolbar = require(FigBlox.Editor.Toolbar)
@@ -66,6 +67,10 @@ function App.new(parent: Instance, store, plugin: Plugin)
 		if tag == "document" then
 			self:_scheduleSave()
 		end
+	end)
+	-- Constraint feedback from the store/canvas surfaces as a bottom-center toast.
+	self._noticeSub = store.notice:Connect(function(msg)
+		Toast.show(msg)
 	end)
 
 	return self
@@ -419,6 +424,18 @@ function App:_build()
 	})
 	CursorHint.setLayer(hintLayer)
 	CursorHint.setDragLayer(dragLayer)
+
+	-- Toast layer: transient constraint-feedback messages, bottom-center. Below
+	-- popups/drag so it never blocks input.
+	local toastLayer = Create("Frame", {
+		Name = "ToastLayer",
+		BackgroundTransparency = 1,
+		Active = false,
+		Size = UDim2.fromScale(1, 1),
+		ZIndex = 380,
+		Parent = root,
+	})
+	Toast.setLayer(toastLayer)
 
 	-- Version stamp in the bottom-right corner (non-interactive; above panels but
 	-- below popups/drag so it never blocks input).
@@ -860,6 +877,9 @@ function App:destroy()
 	end
 	if self._saveSub then
 		self._saveSub:Disconnect()
+	end
+	if self._noticeSub then
+		self._noticeSub:Disconnect()
 	end
 	if self._keyConns then
 		for _, conn in ipairs(self._keyConns) do

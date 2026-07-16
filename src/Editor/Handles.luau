@@ -89,6 +89,37 @@ local function rotateAbout(cx, cy, lx, ly, rot)
 	return cx + lx * c - ly * s, cy + lx * s + ly * c
 end
 
+-- Display names for Store:dimensionMode values (the constraint tip).
+local MODE_LABEL = { fixed = "Fixed", hug = "Hug", fill = "Fill", scale = "Scale" }
+
+-- A small centered pill for the tips under the selection (dims / constraints).
+-- Fixed height so the stack can be laid out without waiting for AutomaticSize.
+local PILL_H = 17
+local function pill(parent, bg, fg, font)
+	local frame = Create("Frame", {
+		BackgroundColor3 = bg,
+		AnchorPoint = Vector2.new(0.5, 0),
+		AutomaticSize = Enum.AutomaticSize.X,
+		Size = UDim2.fromOffset(0, PILL_H),
+		Active = false,
+		ZIndex = 23,
+		Parent = parent,
+		Children = { Widgets.corner(3), Widgets.padding({ left = 6, right = 6 }) },
+	})
+	local label = Create("TextLabel", {
+		BackgroundTransparency = 1,
+		FontFace = font or Theme.font.medium,
+		TextSize = 11,
+		TextColor3 = fg,
+		AutomaticSize = Enum.AutomaticSize.X,
+		Size = UDim2.fromOffset(0, PILL_H),
+		Active = false,
+		ZIndex = 23,
+		Parent = frame,
+	})
+	return frame, label
+end
+
 -- Convert a desired widget-space absolute rect into the node's Position/Size,
 -- keeping existing offsets and anchor. When `live`, writes quietly and pushes the
 -- transform straight to the rendered instance (no document emit) so a resize
@@ -179,9 +210,27 @@ function Handles:_buildResizeHandles(node, inst: Instance, pal)
 					self.store:record()
 					recorded = true
 					-- Figma: dragging a handle turns a Hug/Fill axis Fixed so the explicit
-					-- drag size doesn't fight AutomaticSize / flex. Clear the dragged axes.
+					-- drag size doesn't fight AutomaticSize / flex. Clear the dragged axes,
+					-- and tell the user their action overrode the sizing rule. ("Scale" is
+					-- restored by reapplyConstraints on release, so it isn't announced.)
 					local clearX = (spec.l or spec.r) == true
 					local clearY = (spec.t or spec.b) == true
+					local msgs = {}
+					local function noteAxis(ax: string, name: string)
+						local m = self.store:dimensionMode(node.id, ax)
+						if m == "hug" or m == "fill" then
+							table.insert(msgs, name .. " " .. MODE_LABEL[m] .. " → Fixed")
+						end
+					end
+					if clearX then
+						noteAxis("x", "Width")
+					end
+					if clearY then
+						noteAxis("y", "Height")
+					end
+					if #msgs > 0 then
+						self.store:notify(table.concat(msgs, " · "))
+					end
 					local zoom = math.max(0.001, self.store.view.zoom)
 					self.store:setAxesFixedQuiet(node.id, clearX, clearY, Vector2.new(startW / zoom, startH / zoom))
 					if clearX or clearY then
@@ -531,6 +580,11 @@ function Handles:update()
 				end
 			end
 			local cornerHandle = cornerMod and self:_buildCornerHandle(node, gi, cornerMod) or nil
+			-- Constraint tip under the selection frame: the absolute dims ("400 × 500",
+			-- design px) and the per-axis sizing modes ("W Fixed · H Hug"), stacked and
+			-- centered so they read as one badge and never overlap the resize handles.
+			local sizePill, sizeLabel = pill(self.layer, pal.accent, pal.accentText, Theme.font.medium)
+			local modePill, modeLabel = pill(self.layer, pal.panelBg, pal.subText, Theme.font.regular)
 			-- Reposition everything from the live instance rect + rotation each frame
 			-- (no destroy/rebuild during a drag — the source of the old lag).
 			self._repos = function()
@@ -547,6 +601,17 @@ function Handles:update()
 					h.frame.Position = UDim2.fromOffset(hx, hy)
 					h.frame.Rotation = rot
 				end
+				-- Tips sit under the rotated AABB's bottom edge; text tracks the live
+				-- rect so the dims update during a resize drag (design px, zoom removed).
+				local rad = math.rad(rot)
+				local halfH = (math.abs(sz.X * math.sin(rad)) + math.abs(sz.Y * math.cos(rad))) / 2
+				local zoom = math.max(0.001, self.store.view.zoom)
+				sizeLabel.Text = Util.fmt(Util.round(sz.X / zoom, 1)) .. " × " .. Util.fmt(Util.round(sz.Y / zoom, 1))
+				sizePill.Position = UDim2.fromOffset(cx, cy + halfH + 8)
+				local mx = MODE_LABEL[self.store:dimensionMode(node.id, "x")] or "Fixed"
+				local my = MODE_LABEL[self.store:dimensionMode(node.id, "y")] or "Fixed"
+				modeLabel.Text = ("W %s · H %s"):format(mx, my)
+				modePill.Position = UDim2.fromOffset(cx, cy + halfH + 8 + PILL_H + 3)
 				local rhx, rhy = rotateAbout(cx, cy, 0, -(sz.Y / 2 + 18), rot)
 				rotateHandle.Position = UDim2.fromOffset(rhx, rhy)
 				if cornerHandle and cornerMod then
@@ -575,6 +640,7 @@ function Handles:update()
 	end
 	local boxFrame = outline(self.layer, 0, 0, 1, 1, pal.accent, 1.5, 21)
 	local groupHandles = self:_buildGroupResizeHandles(sel, pal)
+	local sizePill, sizeLabel = pill(self.layer, pal.accent, pal.accentText, Theme.font.medium)
 	self._repos = function()
 		local vp = self.viewport.AbsolutePosition
 		local mnX, mnY, mxX, mxY = math.huge, math.huge, -math.huge, -math.huge
@@ -591,6 +657,10 @@ function Handles:update()
 		for _, h in ipairs(groupHandles) do
 			h.frame.Position = UDim2.fromOffset(mnX - vp.X + h.spec.a.X * bw, mnY - vp.Y + h.spec.a.Y * bh)
 		end
+		-- Group dims tip under the union box (design px).
+		local zoom = math.max(0.001, self.store.view.zoom)
+		sizeLabel.Text = Util.fmt(Util.round(bw / zoom, 1)) .. " × " .. Util.fmt(Util.round(bh / zoom, 1))
+		sizePill.Position = UDim2.fromOffset(mnX - vp.X + bw / 2, mnY - vp.Y + bh + 8)
 	end
 	self._repos()
 end

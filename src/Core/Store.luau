@@ -42,6 +42,7 @@ function Store.new()
 	self.showModifiers = false
 	self.history = History.new()
 	self.changed = Signal.new()
+	self.notice = Signal.new() -- transient user-facing messages (constraint feedback)
 	self._clipboard = nil :: { any }? -- copied node subtrees (in-session)
 	self._measured = {} :: { [string]: Vector2 } -- live rendered size (design px), for AutomaticSize/Hug
 	self.expanded[self.document.id] = true
@@ -54,6 +55,13 @@ end
 
 function Store:_emit(tag: string)
 	self.changed:Fire(tag)
+end
+
+-- Post a transient user-facing notice (e.g. "Width Hug → Fixed" when a manual
+-- resize overrides a sizing rule). The App shows these as a toast; the Store
+-- itself stays UI-free.
+function Store:notify(message: string)
+	self.notice:Fire(message)
 end
 
 -- Lookups ----------------------------------------------------------------
@@ -1397,17 +1405,21 @@ function Store:setDimensionSizing(id: string, axis: string, mode: string)
 	--   Fill only applies inside an auto-layout (UIListLayout) parent.
 	--   Hug only applies to text or a container that actually has children.
 	-- Anything else falls back to Fixed instead of producing a broken state.
+	local axisName = (axis == "x") and "Width" or "Height"
 	if mode == "fill" and not self:canFill(id) then
 		mode = "fixed"
+		self:notify("Fill needs an auto-layout parent — " .. axisName .. " set to Fixed")
 	end
 	if mode == "hug" and not self:canHug(id) then
 		mode = "fixed"
+		self:notify("Hug needs text or children — " .. axisName .. " set to Fixed")
 	end
 	-- Figma rule (mutual exclusion): a frame can't Hug an axis while one of its
 	-- children Fills that same axis. If asked to hug an axis a child already fills,
 	-- fall back to Fixed so we never end up in the broken "parent hug + child fill" state.
 	if mode == "hug" and self:_anyChildFills(node, axis) then
 		mode = "fixed"
+		self:notify("A child Fills this axis — " .. axisName .. " set to Fixed")
 	end
 	local size = node.props.Size or UDim2.new()
 	local ds = Document.designSize(self.document, id)
@@ -1480,6 +1492,7 @@ function Store:setDimensionSizing(id: string, axis: string, mode: string)
 					or (pHugX and Enum.AutomaticSize.X)
 					or (pHugY and Enum.AutomaticSize.Y)
 					or Enum.AutomaticSize.None
+				self:notify(('"%s" %s Hug → Fixed (a child now Fills it)'):format(parent.name, string.lower(axisName)))
 			end
 		end
 	end
@@ -1606,6 +1619,50 @@ function Store:setTextScaled(id: string, on: boolean)
 	end
 	self:endGesture()
 	self:_emit("document")
+end
+
+-- True when a node's on-canvas position is owned by its parent's auto layout
+-- (UIListLayout / UIGridLayout) rather than by its own Position property.
+function Store:isLayoutPositioned(id: string): boolean
+	local parent = self:getParent(id)
+	if not parent then
+		return false
+	end
+	return (self:getModifier(parent.id, "UIListLayout") or self:getModifier(parent.id, "UIGridLayout")) ~= nil
+end
+
+-- The current sizing mode of one axis, shared by the inspector dropdown and the
+-- canvas constraint tip. axis = "x" | "y". Returns "fixed" | "hug" | "fill" | "scale":
+--   hug   AutomaticSize drives the axis
+--   fill  a UIFlexItem on the parent layout's primary axis, or Size.Scale ~1 (stretch)
+--   scale a fractional Size.Scale (responsive % of the parent)
+--   fixed everything else (a pixel size)
+function Store:dimensionMode(id: string, axis: string): string
+	local node = self:getNode(id)
+	if not node then
+		return "fixed"
+	end
+	local auto = node.props.AutomaticSize or Enum.AutomaticSize.None
+	if
+		(axis == "x" and (auto == Enum.AutomaticSize.X or auto == Enum.AutomaticSize.XY))
+		or (axis == "y" and (auto == Enum.AutomaticSize.Y or auto == Enum.AutomaticSize.XY))
+	then
+		return "hug"
+	end
+	local parent = self:getParent(id)
+	local list = parent and self:getModifier(parent.id, "UIListLayout")
+	local primaryAxis = list and ((list.props.FillDirection == Enum.FillDirection.Horizontal) and "x" or "y") or nil
+	if primaryAxis == axis and self:getModifier(id, "UIFlexItem") then
+		return "fill"
+	end
+	local size = node.props.Size or UDim2.new()
+	local scale = (axis == "x") and size.X.Scale or size.Y.Scale
+	if scale >= 0.999 then
+		return "fill"
+	elseif scale > 0.001 then
+		return "scale"
+	end
+	return "fixed"
 end
 
 -- Whether a node may use Hug (AutomaticSize) sizing: text always hugs its content;

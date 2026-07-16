@@ -634,6 +634,19 @@ function Canvas:_beginMove(startMouse: Vector2, input: InputObject)
 	local startParentId = startParent and startParent.id or store.document.id
 	local lastPos = startMouse
 
+	-- Children of an auto-layout parent can't be moved freely — the layout owns
+	-- their position. A single-node drag reorders it among its siblings instead
+	-- (Figma); position writes are skipped so the drag never bakes junk offsets,
+	-- and a drop outside still reparents as usual.
+	local layoutChild = {}
+	for _, node in ipairs(sel) do
+		if store:isLayoutPositioned(node.id) then
+			layoutChild[node.id] = true
+		end
+	end
+	local reorderInLayout = single and layoutChild[primary.id] == true
+	local noticed = false
+
 	Drag.begin(input, function(pos)
 		lastPos = pos
 		local dx = pos.X - startMouse.X
@@ -645,6 +658,11 @@ function Canvas:_beginMove(startMouse: Vector2, input: InputObject)
 			store:record()
 			recorded = true
 		end
+		if next(layoutChild) and not noticed then
+			noticed = true
+			store:notify(reorderInLayout and "Auto layout controls position — drag to reorder, or drop into another frame"
+				or "Auto layout controls position for some items — drop them into another frame to move them")
+		end
 		if shiftHeld() then -- constrain to dominant axis
 			if math.abs(dx) >= math.abs(dy) then
 				dy = 0
@@ -654,7 +672,7 @@ function Canvas:_beginMove(startMouse: Vector2, input: InputObject)
 		end
 
 		local guides = {}
-		if single then
+		if single and not reorderInLayout then
 			local s = starts[primary.id]
 			if s then
 				local sdx, sdy, g = Snap.move({ x = s.x + dx, y = s.y + dy, w = s.w, h = s.h }, refs)
@@ -663,8 +681,13 @@ function Canvas:_beginMove(startMouse: Vector2, input: InputObject)
 			end
 		end
 
+		if reorderInLayout then
+			self:_reorderInLayout(primary, startParentId, pos)
+		end
 		for id, s in pairs(starts) do
-			self:_setPositionAbs(id, s.x + dx, s.y + dy, s.w, s.h, true)
+			if not layoutChild[id] then
+				self:_setPositionAbs(id, s.x + dx, s.y + dy, s.w, s.h, true)
+			end
 		end
 		self:drawGuides(guides)
 		-- Prospective reparent target (skip the node's current parent / the artboard).
@@ -674,7 +697,7 @@ function Canvas:_beginMove(startMouse: Vector2, input: InputObject)
 		self:drawGuides({})
 		self.hover:ClearAllChildren()
 		if recorded then
-			self:_finishReparent(sel, lastPos, exclude)
+			self:_finishReparent(sel, lastPos, exclude, layoutChild)
 			-- Re-solve each node's stored constraints from its new rect so the move
 			-- doesn't drift a Scale/Center constraint into a hybrid (same undo step).
 			for _, node in ipairs(sel) do
@@ -685,10 +708,98 @@ function Canvas:_beginMove(startMouse: Vector2, input: InputObject)
 	end)
 end
 
+-- While dragging a child of an auto-layout parent, reorder it among its siblings
+-- from the cursor position — the layout previews the new order immediately, which
+-- IS the drag feedback. Mutates quietly: the move gesture recorded once at its
+-- start and flushes on release, and the re-render only runs when the slot changes.
+function Canvas:_reorderInLayout(node, parentId: string, pos: Vector2)
+	local store = self.store
+	local parent = store:getNode(parentId)
+	if not parent then
+		return
+	end
+	local listMod = store:getModifier(parentId, "UIListLayout")
+	local gridMod = store:getModifier(parentId, "UIGridLayout")
+	-- Main flow axis: a list flows along FillDirection; a grid fills along it and
+	-- wraps on the cross axis (row-major when horizontal).
+	local horizontal
+	if listMod then
+		horizontal = listMod.props.FillDirection == Enum.FillDirection.Horizontal
+	elseif gridMod then
+		horizontal = (gridMod.props.FillDirection or Enum.FillDirection.Horizontal) == Enum.FillDirection.Horizontal
+	else
+		return
+	end
+
+	-- The slot the cursor points at = 1 + the number of siblings it sits after.
+	-- Lists compare centers on the flow axis; grids compare wrap-line first (a
+	-- sibling on an earlier row is "before" regardless of its column).
+	local before = 0
+	local cur = 0 -- the dragged node's current position among the non-modifier reals
+	local realPos = 0
+	for _, sib in ipairs(parent.children) do
+		if not Document.isModifier(sib) then
+			realPos += 1
+			if sib.id == node.id then
+				cur = realPos
+			else
+				local inst = self.renderer:getInstance(sib.id)
+				if inst and inst:IsA("GuiObject") then
+					local c = inst.AbsolutePosition + inst.AbsoluteSize / 2
+					local isBefore
+					if gridMod then
+						local crossC = horizontal and c.Y or c.X
+						local crossP = horizontal and pos.Y or pos.X
+						local mainC = horizontal and c.X or c.Y
+						local mainP = horizontal and pos.X or pos.Y
+						local half = (horizontal and inst.AbsoluteSize.Y or inst.AbsoluteSize.X) / 2
+						isBefore = crossC < crossP - half
+							or (math.abs(crossC - crossP) <= half and mainC < mainP)
+					elseif horizontal then
+						isBefore = c.X < pos.X
+					else
+						isBefore = c.Y < pos.Y
+					end
+					if isBefore then
+						before += 1
+					end
+				end
+			end
+		end
+	end
+	local target = before + 1
+	if cur == 0 or target == cur then
+		return
+	end
+
+	-- Splice the node back in at the target slot (slots count the reals; modifier
+	-- children keep their raw positions, same dance as Store:moveLayoutOrder).
+	local rawIdx
+	for i, c in ipairs(parent.children) do
+		if c.id == node.id then
+			rawIdx = i
+			break
+		end
+	end
+	if not rawIdx then
+		return
+	end
+	table.remove(parent.children, rawIdx)
+	local reals = {}
+	for i, c in ipairs(parent.children) do
+		if not Document.isModifier(c) then
+			table.insert(reals, i)
+		end
+	end
+	local insertRaw = (target <= #reals) and reals[target] or ((reals[#reals] or 0) + 1)
+	table.insert(parent.children, insertRaw, node)
+	self.renderer:render(store.document) -- preview the new order (drives LayoutOrder)
+end
+
 -- After a move, if the pointer is over a different container, reparent the dragged
 -- nodes into it while keeping their on-screen position. Part of the same undo step
 -- as the move (uses store:mutate, no extra snapshot).
-function Canvas:_finishReparent(sel, lastPos: Vector2, exclude)
+function Canvas:_finishReparent(sel, lastPos: Vector2, exclude, layoutChild)
 	local store = self.store
 	local targetId = self:_containerUnder(lastPos.X, lastPos.Y, exclude)
 	local targetNode = store:getNode(targetId)
@@ -701,7 +812,13 @@ function Canvas:_finishReparent(sel, lastPos: Vector2, exclude)
 		if parent and parent.id ~= targetId and not Document.isAncestor(store.document, node.id, targetId) then
 			local inst = self.renderer:getInstance(node.id)
 			if inst then
-				preRects[node.id] = { x = inst.AbsolutePosition.X, y = inst.AbsolutePosition.Y, w = inst.AbsoluteSize.X, h = inst.AbsoluteSize.Y }
+				local r = { x = inst.AbsolutePosition.X, y = inst.AbsolutePosition.Y, w = inst.AbsoluteSize.X, h = inst.AbsoluteSize.Y }
+				-- A layout child never moved on screen during the drag (its old layout
+				-- owned the position), so land it under the cursor, not where it sat.
+				if layoutChild and layoutChild[node.id] then
+					r.x, r.y = lastPos.X - r.w / 2, lastPos.Y - r.h / 2
+				end
+				preRects[node.id] = r
 				table.insert(toMove, node.id)
 			end
 		end

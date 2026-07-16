@@ -306,30 +306,12 @@ function PropertiesPanel:_constraintModes(pid: string): (string, string)
 		stored.v or mode(anc.Y, size.Y.Scale, pos.Y.Scale, pos.Y.Offset, "bottom", "top")
 end
 
--- Current sizing mode of one axis: fixed / hug / fill (mirrors Store:setDimensionSizing).
+-- Current sizing mode of one axis for the dropdown. Store:dimensionMode is the
+-- source of truth; "scale" maps to Fixed here (the dropdown only offers
+-- Fixed/Hug/Fill — the canvas constraint tip is where Scale shows distinctly).
 function PropertiesPanel:_dimensionMode(pid: string, axis: string): string
-	local n = self.store:getNode(pid)
-	if not n then
-		return "fixed"
-	end
-	local auto = n.props.AutomaticSize or Enum.AutomaticSize.None
-	local hug = (axis == "x" and (auto == Enum.AutomaticSize.X or auto == Enum.AutomaticSize.XY))
-		or (axis == "y" and (auto == Enum.AutomaticSize.Y or auto == Enum.AutomaticSize.XY))
-	if hug then
-		return "hug"
-	end
-	local parent = self.store:getParent(pid)
-	local listLayout = parent and self.store:getModifier(parent.id, "UIListLayout")
-	local primaryAxis = listLayout and ((listLayout.props.FillDirection == Enum.FillDirection.Horizontal) and "x" or "y") or nil
-	if primaryAxis == axis and self.store:getModifier(pid, "UIFlexItem") then
-		return "fill"
-	end
-	local size = n.props.Size or UDim2.new()
-	local scale = (axis == "x") and size.X.Scale or size.Y.Scale
-	if scale >= 0.999 then
-		return "fill"
-	end
-	return "fixed"
+	local m = self.store:dimensionMode(pid, axis)
+	return m == "scale" and "fixed" or m
 end
 
 -- Current Figma text resizing mode from AutomaticSize.
@@ -1388,6 +1370,11 @@ function PropertiesPanel:_buildSingleSections(node)
 			store:setPropCommit(pid, "Position", UDim2.new(pos.X.Scale, Util.round(v + anc.X * ds.X - pd.X * pos.X.Scale), pos.Y.Scale, pos.Y.Offset))
 		else
 			store:setPropCommit(pid, "Position", UDim2.new(pos.X.Scale, pos.X.Offset, pos.Y.Scale, Util.round(v + anc.Y * ds.Y - pd.Y * pos.Y.Scale)))
+		end
+		-- The value is stored (it round-trips to export), but on canvas the parent's
+		-- auto layout owns the position — say so instead of looking broken.
+		if store:isLayoutPositioned(pid) then
+			store:notify("Position is controlled by the parent's auto layout")
 		end
 	end
 	self:_axisField(posRow, "X", function() return getTopLeft(true) end, function(t) commitTopLeft(true, t) end,

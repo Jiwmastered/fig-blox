@@ -125,7 +125,9 @@ kinds.Text = {
 	className = "TextLabel",
 	display = "Text",
 	icon = "text",
-	container = false,
+	-- Roblox GuiObjects can all parent children (unlike Figma text), so text is a
+	-- container too — which also lets a text label carry auto layout (UIListLayout).
+	container = true,
 	insert = true,
 	defaults = textDefaults,
 }
